@@ -29,8 +29,8 @@ import math
 import time
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QSize, Qt, QTimer
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PyQt6.QtCore import QPointF, QSize, Qt, QTimer
+from PyQt6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPen
 from PyQt6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -75,7 +75,9 @@ _PREVIEW_RING_LEDS = 24  # ring LED count assumed by the preview (PROTOCOL.md §
 #: whose channel 0 reports accessories but not this one has no ring: channel 0
 #: drives its radiator fans instead (Kraken 2024 Plus, issue #14).
 _PUMP_RING_ACCESSORY_ID = 0x1E
-_PREVIEW_DOT_RADIUS = 7.0
+_PREVIEW_BAND_PX = 9.0   # width of the light band
+_PREVIEW_GLOW_PX = 14.0  # room kept around the cap for the glow
+_PREVIEW_GLOW_STEPS = 12
 _PREVIEW_TICK_MS = 1000  # 1 Hz, matching the device's ~1 FPS limit (PROTOCOL.md §5)
 
 #: Opacity applied to sections made unusable by the enable/sync toggles.
@@ -116,7 +118,7 @@ def _normalize_color(color: tuple[int, int, int]) -> tuple[int, int, int]:
 
 
 class RingPreview(QWidget):
-    """Round preview: 24 dots on a circle, fed RGB triplets each tick."""
+    """Round preview of the pump cap: a diffused light ring around the screen."""
 
     def __init__(self, size_px: int = _PREVIEW_PX, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -130,7 +132,7 @@ class RingPreview(QWidget):
         return QSize(self._size_px, self._size_px)
 
     def set_colors(self, colors: list[tuple[int, int, int]]) -> None:
-        """Set the per-LED colours (any length; resampled to the dot count)."""
+        """Set the per-LED colors (any length; resampled to the ring LED count)."""
         n = _PREVIEW_RING_LEDS
         if not colors:
             self._colors = [(0, 0, 0) for _ in range(n)]
@@ -147,57 +149,58 @@ class RingPreview(QWidget):
     def paintEvent(self, event) -> None:  # noqa: D102 - Qt override
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = self.rect()
+        side = float(self._size_px)
+        center = QPointF(side / 2.0, side / 2.0)
 
-        # Dark round face matching the cooler.
-        path = QPainterPath()
-        path.addEllipse(rect.adjusted(1, 1, -1, -1).toRectF())
-        painter.setClipPath(path)
-        painter.fillRect(rect, QColor(COLORS["bg"]))
-        painter.setClipping(False)
+        # The pump cap: a dark disc with the screen in the middle and the light
+        # ring between the two. The real ring is one diffused band of light, not
+        # separate dots, so the LED colors are blended around it.
+        cap_r = side / 2.0 - _PREVIEW_GLOW_PX
+        band_r = cap_r - _PREVIEW_BAND_PX / 2.0 - 3.0
+        screen_r = band_r - _PREVIEW_BAND_PX / 2.0 - 5.0
 
-        cx = rect.center().x()
-        cy = rect.center().y()
-        # Lay the dots on a circle inset from the rim so glow does not clip.
-        ring_radius = (self._size_px / 2.0) - _PREVIEW_DOT_RADIUS - 10.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(COLORS["bg"]))
+        painter.drawEllipse(center, cap_r, cap_r)
 
         n = len(self._colors)
-        for i, color in enumerate(self._colors):
-            # Start at 12 o'clock, go clockwise (matches a physical pump ring).
-            angle = -math.pi / 2.0 + (2.0 * math.pi * i / n)
-            x = cx + ring_radius * math.cos(angle)
-            y = cy + ring_radius * math.sin(angle)
-            r, g, b = color
-            dot = QColor(r, g, b)
-            painter.setPen(Qt.PenStyle.NoPen)
-            if r == 0 and g == 0 and b == 0:
-                # An "off" LED reads as a dim socket, not a void.
-                painter.setBrush(QColor(COLORS["panel2"]))
-            else:
-                # Soft outer glow.
-                glow = QColor(r, g, b)
-                glow.setAlpha(70)
-                painter.setBrush(glow)
-                painter.drawEllipse(
-                    int(x - _PREVIEW_DOT_RADIUS - 3),
-                    int(y - _PREVIEW_DOT_RADIUS - 3),
-                    int((_PREVIEW_DOT_RADIUS + 3) * 2),
-                    int((_PREVIEW_DOT_RADIUS + 3) * 2),
-                )
-                painter.setBrush(dot)
-            painter.drawEllipse(
-                int(x - _PREVIEW_DOT_RADIUS),
-                int(y - _PREVIEW_DOT_RADIUS),
-                int(_PREVIEW_DOT_RADIUS * 2),
-                int(_PREVIEW_DOT_RADIUS * 2),
-            )
+        lit = any(c != (0, 0, 0) for c in self._colors)
+        if lit:
+            # Qt's conical gradient runs counter-clockwise; the LEDs run
+            # clockwise from 12 o'clock, hence the mirrored stop positions.
+            def gradient(alpha: int, boost: float = 0.0) -> QConicalGradient:
+                grad = QConicalGradient(center, 90.0)
+                for i, (r, g, b) in enumerate(self._colors + self._colors[:1]):
+                    color = QColor(
+                        round(r + (255 - r) * boost),
+                        round(g + (255 - g) * boost),
+                        round(b + (255 - b) * boost),
+                        alpha,
+                    )
+                    grad.setColorAt(1.0 - i / n, color)
+                return grad
 
-        # Subtle rim to frame the ring.
-        pen = QPen(QColor(COLORS["border"]))
-        pen.setWidth(2)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(rect.adjusted(1, 1, -1, -1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            # Soft light spilling off the band, widest and faintest first.
+            # Many thin translucent passes add up to a smooth falloff.
+            for step in range(_PREVIEW_GLOW_STEPS, 0, -1):
+                spread = 2.0 * _PREVIEW_GLOW_PX * step / _PREVIEW_GLOW_STEPS
+                painter.setPen(QPen(QBrush(gradient(14)), _PREVIEW_BAND_PX + spread))
+                painter.drawEllipse(center, band_r, band_r)
+            painter.setPen(QPen(QBrush(gradient(255)), _PREVIEW_BAND_PX))
+            painter.drawEllipse(center, band_r, band_r)
+            # Brighter core, as the diffuser looks hottest along its middle.
+            painter.setPen(QPen(QBrush(gradient(255, boost=0.45)), _PREVIEW_BAND_PX * 0.3))
+            painter.drawEllipse(center, band_r, band_r)
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(COLORS["panel2"]), _PREVIEW_BAND_PX))
+            painter.drawEllipse(center, band_r, band_r)
+
+        # The screen, dark, with a faint edge.
+        painter.setPen(QPen(QColor(COLORS["border"]), 1.0))
+        painter.setBrush(QColor("#050608"))
+        painter.drawEllipse(center, screen_r, screen_r)
         painter.end()
 
 

@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QFrame,
     QGroupBox,
     QHBoxLayout,
@@ -148,12 +149,9 @@ class SettingsPage(QWidget):
     # ------------------------------------------------------------------ build
     def _build_app_box(self) -> QWidget:
         box = QGroupBox("Application")
-        form = QFormLayout(box)
-        form.setContentsMargins(12, 8, 12, 10)
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(10)
-        # Fields keep their natural width instead of stretching across the card.
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(12, 8, 12, 10)
+        layout.setSpacing(12)
 
         self._poll_spin = QDoubleSpinBox()
         self._poll_spin.setMinimumWidth(120)
@@ -161,27 +159,31 @@ class SettingsPage(QWidget):
         self._poll_spin.setSingleStep(0.5)
         self._poll_spin.setDecimals(1)
         self._poll_spin.setSuffix(" s")
-        form.addRow("Poll interval", self._poll_spin)
 
         self._history_spin = QSpinBox()
         self._history_spin.setMinimumWidth(120)
         self._history_spin.setRange(60, 3600)
         self._history_spin.setSingleStep(60)
         self._history_spin.setSuffix(" s")
-        form.addRow("History window", self._history_spin)
+
+        # Both numbers on one line, and the switches two to a row, so the page
+        # fits the default window without scrolling.
+        numbers = QHBoxLayout()
+        numbers.setSpacing(12)
+        numbers.addWidget(QLabel("Poll interval"))
+        numbers.addWidget(self._poll_spin)
+        numbers.addSpacing(24)
+        numbers.addWidget(QLabel("History window"))
+        numbers.addWidget(self._history_spin)
+        numbers.addStretch(1)
+        layout.addLayout(numbers)
 
         divider = QFrame()
         divider.setProperty("divider", True)
-        form.addRow(divider)
+        layout.addWidget(divider)
 
         self._start_min = QCheckBox("Start minimized")
-        self._start_min.setProperty("switch", True)
-        form.addRow(self._start_min)
-
         self._close_tray = QCheckBox("Close to tray")
-        self._close_tray.setProperty("switch", True)
-        form.addRow(self._close_tray)
-
         self._run_background = QCheckBox(
             "Keep running in background when closed (no tray)"
         )
@@ -190,12 +192,19 @@ class SettingsPage(QWidget):
             "cooling/lighting active. Reopen by launching OpenKraken again. "
             "Press Ctrl+Q to quit."
         )
-        self._run_background.setProperty("switch", True)
-        form.addRow(self._run_background)
-
         self._apply_start = QCheckBox("Apply saved settings on start")
-        self._apply_start.setProperty("switch", True)
-        form.addRow(self._apply_start)
+
+        switches = QGridLayout()
+        switches.setHorizontalSpacing(32)
+        switches.setVerticalSpacing(10)
+        for index, switch in enumerate(
+            (self._start_min, self._close_tray, self._apply_start, self._run_background)
+        ):
+            switch.setProperty("switch", True)
+            switches.addWidget(switch, index // 2, index % 2)
+        switches.setColumnStretch(0, 1)
+        switches.setColumnStretch(1, 1)
+        layout.addLayout(switches)
 
         return box
 

@@ -824,11 +824,19 @@ def _nav_cooling(p: QPainter) -> None:
 
 
 def _nav_lighting(p: QPainter) -> None:
-    p.drawEllipse(QPointF(10, 10), 3.2, 3.2)
-    for i in range(8):
-        angle = math.radians(45 * i)
-        cos, sin = math.cos(angle), math.sin(angle)
-        p.drawLine(QPointF(10 + 5.6 * cos, 10 + 5.6 * sin), QPointF(10 + 7.6 * cos, 10 + 7.6 * sin))
+    # The pump's light ring: LED segments around the (blank) screen.
+    p.drawEllipse(QPointF(10, 10), 2.6, 2.6)
+    pen = p.pen()
+    thick = QPen(pen)
+    thick.setWidthF(2.0)
+    thick.setCapStyle(Qt.PenCapStyle.FlatCap)
+    p.setPen(thick)
+    segments, gap = 6, 24.0
+    span = 360.0 / segments - gap
+    for i in range(segments):
+        start = 90.0 + gap / 2.0 + i * (span + gap)
+        p.drawArc(QRectF(3.2, 3.2, 13.6, 13.6), round(start * 16), round(span * 16))
+    p.setPen(pen)
 
 
 def _nav_lcd(p: QPainter) -> None:

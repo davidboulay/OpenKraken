@@ -61,7 +61,7 @@ sensors** style (`triple`) with [custom vendor logos](#features) in place; the
 - **LCD screen control** for the round display:
   - Firmware liquid-temp screen
   - Live **sensor screens** rendered on the host and uploaded over USB
-    (multiple styles), with a configurable liquid-ring colour and
+    (five styles), with a configurable ring and droplet color and
     auto-detected CPU/GPU **vendor badges** (AMD / Intel / NVIDIA)
   - **Static images** and **animated GIFs**
   - Brightness, orientation (0/90/180/270°), and a software "off"

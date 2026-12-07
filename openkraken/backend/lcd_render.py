@@ -33,7 +33,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -318,22 +318,42 @@ _LOGO_CACHE: dict[tuple[str, int], Image.Image | None] = {}
 
 #: Bundled OpenKraken droplet mark (used as the "Liquid" logo on sensor screens).
 _APP_MARK_PATH = Path(__file__).resolve().parent.parent / "resources" / "openkraken-mark.png"
-_APP_MARK_CACHE: dict[int, Image.Image | None] = {}
+_APP_MARK_CACHE: dict[tuple[int, tuple[int, int, int]], Image.Image | None] = {}
 
 
-def _load_app_mark(target_h: int) -> Image.Image | None:
-    """Load and scale the bundled OpenKraken droplet mark to *target_h* px."""
-    if target_h in _APP_MARK_CACHE:
-        return _APP_MARK_CACHE[target_h]
+def _load_app_mark(
+    target_h: int, color: tuple[int, int, int] = _ACCENT
+) -> Image.Image | None:
+    """Load the bundled droplet mark scaled to *target_h* px and tinted *color*.
+
+    The artwork is purple; any other *color* (the user's LCD ring color)
+    repaints it with the same top-light gradient, keeping its outline.
+    """
+    color = tuple(int(c) for c in color)
+    key = (target_h, color)
+    if key in _APP_MARK_CACHE:
+        return _APP_MARK_CACHE[key]
     mark: Image.Image | None = None
     try:
         if _APP_MARK_PATH.is_file():
             src = Image.open(_APP_MARK_PATH).convert("RGBA")
             scale = target_h / max(1, src.height)
-            mark = src.resize((max(1, round(src.width * scale)), target_h))
+            mark = src.resize(
+                (max(1, round(src.width * scale)), target_h), Image.LANCZOS
+            )
+            if color != _ACCENT:
+                top = tuple(round(c + (255 - c) * 0.22) for c in color)
+                ramp = Image.linear_gradient("L").resize(mark.size)  # 0 top .. 255 bottom
+                tinted = Image.composite(
+                    Image.new("RGB", mark.size, color),
+                    Image.new("RGB", mark.size, top),
+                    ramp,
+                ).convert("RGBA")
+                tinted.putalpha(mark.getchannel("A"))
+                mark = tinted
     except (OSError, ValueError) as exc:
         _LOGGER.warning("could not load app mark %s: %s", _APP_MARK_PATH, exc)
-    _APP_MARK_CACHE[target_h] = mark
+    _APP_MARK_CACHE[key] = mark
     return mark
 
 
@@ -639,7 +659,7 @@ def _render_triple(data: LcdData) -> Image.Image:
     # --- Liquid, large, centred and lifted up. ---
     liquid_y = cy - 92
     # The OpenKraken droplet mark stands in for the "LIQUID" label.
-    mark = _load_app_mark(target_h=46)
+    mark = _load_app_mark(target_h=46, color=data.ring_color)
     if mark is not None:
         img.paste(mark, (int(cx - mark.width / 2), int(liquid_y - 92 - mark.height / 2)), mark)
     else:
@@ -761,77 +781,141 @@ def _accent_or_alert(value: float | None, kind: str, accent: tuple[int, int, int
     return accent if color in (_TEXT, _TEXT_DIM) else color
 
 
-def _draw_value_arc(
+#: The two newer styles are drawn at this multiple of the panel size and scaled
+#: down, which smooths the arcs and lets them have round ends and a soft glow.
+_SS = 2
+
+
+def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    """Blend *a* toward *b* by *t* (0..1)."""
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def _hi_canvas() -> tuple[Image.Image, ImageDraw.ImageDraw]:
+    """Background canvas at ``_SS`` times the panel size."""
+    img = Image.new("RGB", (CANVAS * _SS, CANVAS * _SS), _BG)
+    return img, ImageDraw.Draw(img)
+
+
+def _finish_hi(img: Image.Image, glow: Image.Image | None = None) -> Image.Image:
+    """Add the blurred *glow* layer under nothing bright, then scale to the panel."""
+    if glow is not None:
+        soft = glow.filter(ImageFilter.GaussianBlur(11 * _SS))
+        img = ImageChops.screen(img, ImageEnhance.Brightness(soft).enhance(0.55))
+    return img.resize((CANVAS, CANVAS), Image.LANCZOS)
+
+
+def _round_arc(
     draw: ImageDraw.ImageDraw,
-    fraction: float | None,
     radius: float,
+    start: float,
+    end: float,
+    width: float,
     color: tuple[int, int, int],
-    track_w: int,
-    arc_w: int,
 ) -> None:
-    """Draw a 270° track at *radius* and a value arc covering *fraction* of it."""
-    box = _arc_bbox(radius)
-    draw.arc(box, start=_ARC_START, end=_ARC_START + _ARC_SWEEP, fill=_RING_BG, width=track_w)
-    if not fraction:
-        return
-    sweep = _ARC_SWEEP * fraction
-    if sweep > 0.5:
-        draw.arc(box, start=_ARC_START, end=_ARC_START + sweep, fill=color, width=arc_w)
+    """Arc from *start* to *end* degrees (PIL angles) with round ends.
+
+    All lengths are panel pixels; the draw context is the ``_SS`` canvas.
+    """
+    cx, cy = CENTER[0] * _SS, CENTER[1] * _SS
+    r, w = radius * _SS, width * _SS
+    outer = r + w / 2.0
+    draw.arc((cx - outer, cy - outer, cx + outer, cy + outer), start, end, fill=color, width=round(w))
+    for angle in (start, end):
+        x = cx + r * math.cos(math.radians(angle))
+        y = cy + r * math.sin(math.radians(angle))
+        draw.ellipse((x - w / 2.0, y - w / 2.0, x + w / 2.0, y + w / 2.0), fill=color)
+
+
+def _hi_text(draw, xy, text, size, fill, anchor="mm") -> None:
+    """Text at panel coordinates *xy* / panel font *size* on the ``_SS`` canvas."""
+    _draw_text_anchored(
+        draw, (xy[0] * _SS, xy[1] * _SS), text, _font(round(size * _SS)), fill, anchor=anchor
+    )
+
+
+def _hi_width(draw, text: str, size: float) -> float:
+    """Width of *text* at panel font *size*, in panel pixels."""
+    return _measure(draw, text, _font(round(size * _SS)))[0] / _SS
+
+
+def _paste_mark(img: Image.Image, center: tuple[float, float], height: float,
+                color: tuple[int, int, int]) -> float:
+    """Paste the droplet centred at panel *center*; return its panel width (0 if none)."""
+    mark = _load_app_mark(target_h=round(height * _SS), color=color)
+    if mark is None:
+        return 0.0
+    img.paste(
+        mark,
+        (round(center[0] * _SS - mark.width / 2), round(center[1] * _SS - mark.height / 2)),
+        mark,
+    )
+    return mark.width / _SS
+
+
+# Side arcs of the dual-ring style, in PIL angles (0 = 3 o'clock, clockwise).
+# Both start beside the opening at the bottom and climb to just short of the top.
+_SIDE_ARC_SWEEP = 132.0
+_SIDE_ARC_LEFT_START = 122.0    # CPU: fills clockwise, up the left side
+_SIDE_ARC_RIGHT_START = 58.0    # GPU: fills counter-clockwise, up the right side
 
 
 def _render_dual_ring(data: LcdData) -> Image.Image:
-    """Render two concentric arcs (CPU outside, GPU inside) around both temps."""
-    img, draw = _new_canvas()
+    """Render mirrored side arcs (CPU left, GPU right) around both temperatures."""
+    img, draw = _hi_canvas()
+    glow = Image.new("RGB", img.size, (0, 0, 0))
+    glow_draw = ImageDraw.Draw(glow)
     cx, cy = CENTER
 
-    outer = SAFE_RADIUS - 14.0
-    inner = outer - 36.0
-    _draw_value_arc(
-        draw, _temp_fraction(data.cpu_temp, _HOT_MIN, _HOT_MAX), outer,
-        _accent_or_alert(data.cpu_temp, "cpu", _CPU), track_w=12, arc_w=20,
-    )
-    _draw_value_arc(
-        draw, _temp_fraction(data.gpu_temp, _HOT_MIN, _HOT_MAX), inner,
-        _accent_or_alert(data.gpu_temp, "gpu", _GPU), track_w=12, arc_w=20,
-    )
+    radius = SAFE_RADIUS - 16.0
+    width = 24.0
+    cpu_color = _accent_or_alert(data.cpu_temp, "cpu", _CPU)
+    gpu_color = _accent_or_alert(data.gpu_temp, "gpu", _GPU)
+    for start, sign, temp, color in (
+        (_SIDE_ARC_LEFT_START, 1.0, data.cpu_temp, cpu_color),
+        (_SIDE_ARC_RIGHT_START, -1.0, data.gpu_temp, gpu_color),
+    ):
+        full = sorted((start, start + sign * _SIDE_ARC_SWEEP))
+        _round_arc(draw, radius, full[0], full[1], width, _RING_BG)
+        frac = _temp_fraction(temp, _HOT_MIN, _HOT_MAX)
+        if frac:
+            part = sorted((start, start + sign * _SIDE_ARC_SWEEP * max(frac, 0.02)))
+            for target in (draw, glow_draw):
+                _round_arc(target, radius, part[0], part[1], width, color)
 
-    label_font = _font(32)
-    temp_font = _font(88)
-    load_font = _font(30)
-    row_y = cy - 34
+    row_y = cy - 28
+    for x, label, accent, kind, temp, load, vendor in (
+        (cx - 118, "CPU", _CPU, "cpu", data.cpu_temp, data.cpu_load, data.cpu_vendor),
+        (cx + 118, "GPU", _GPU, "gpu", data.gpu_temp, data.gpu_load, data.gpu_vendor),
+    ):
+        _hi_text(draw, (x, row_y - 92), label, 30, accent)
+        text = _fmt_temp(temp)
+        # Three digits would run into the divider at full size.
+        size = 112 if len(text) <= 2 else 76
+        tw = _hi_width(draw, text, size)
+        _hi_text(draw, (x, row_y), text, size, _temp_color(temp, kind))
+        if temp is not None:
+            _hi_text(draw, (x + tw / 2.0, row_y - size * 0.24), "°", size * 0.4, _TEXT_DIM, anchor="lm")
+        # Load as a short bar with its figure, under the temperature.
+        bar_y = row_y + 78
+        _hi_bar(draw, x - 62, x + 62, bar_y, 8.0, None if load is None else load / 100.0, accent)
+        _hi_text(draw, (x, bar_y + 30), _fmt_load(load), 26, _TEXT_DIM)
+    draw.line((cx * _SS, (row_y - 70) * _SS, cx * _SS, (row_y + 112) * _SS),
+              fill=_RING_BG, width=2 * _SS)
 
-    def _column(x: float, label: str, accent: tuple[int, int, int], kind: str,
-                temp: float | None, load: float | None) -> None:
-        _draw_text_anchored(draw, (x, row_y - 78), label, label_font, accent, anchor="mm")
-        text = _fmt_temp(temp) + ("°" if temp is not None else "")
-        # Three digits ("100°") would run into the divider at full size.
-        font = temp_font if len(text) <= 3 else _font(70)
-        _draw_text_anchored(draw, (x, row_y), text, font, _temp_color(temp, kind), anchor="mm")
-        _draw_text_anchored(
-            draw, (x, row_y + 66), _fmt_load(load), load_font,
-            _TEXT_DIM, anchor="mm",
-        )
-
-    _column(cx - 104, "CPU", _CPU, "cpu", data.cpu_temp, data.cpu_load)
-    _column(cx + 104, "GPU", _GPU, "gpu", data.gpu_temp, data.gpu_load)
-    draw.line((cx, row_y - 56, cx, row_y + 74), fill=_RING_BG, width=2)
-
-    # Liquid temperature in the opening of the arcs, marked with the droplet.
-    liquid_y = cy + 150
-    liquid_font = _font(50)
-    liquid_text = _fmt_temp(data.liquid_temp) + ("°C" if data.liquid_temp is not None else "")
-    tw, _th = _measure(draw, liquid_text, liquid_font)
-    mark = _load_app_mark(target_h=40)
-    mark_w = (mark.width + 12) if mark is not None else 0
+    # Liquid temperature in the opening between the arcs.
+    liquid_y = cy + 192
+    text = _fmt_temp(data.liquid_temp) + ("°C" if data.liquid_temp is not None else "")
+    tw = _hi_width(draw, text, 56)
+    mark_h = 46.0
+    mark = _load_app_mark(target_h=round(mark_h * _SS), color=data.ring_color)
+    mark_w = (mark.width / _SS + 14.0) if mark is not None else 0.0
     x0 = cx - (mark_w + tw) / 2.0
     if mark is not None:
-        img.paste(mark, (int(x0), int(liquid_y - mark.height / 2)), mark)
-    _draw_text_anchored(
-        draw, (x0 + mark_w, liquid_y), liquid_text, liquid_font,
-        _temp_color(data.liquid_temp, "liquid"), anchor="lm",
-    )
+        _paste_mark(img, (x0 + (mark_w - 14.0) / 2.0, liquid_y - 2), mark_h, data.ring_color)
+    _hi_text(draw, (x0 + mark_w, liquid_y), text, 56, _temp_color(data.liquid_temp, "liquid"), anchor="lm")
 
-    return img
+    return _finish_hi(img, glow)
 
 
 # --------------------------------------------------------------------------- #
@@ -839,9 +923,17 @@ def _render_dual_ring(data: LcdData) -> Image.Image:
 # --------------------------------------------------------------------------- #
 
 
+def _hi_bar(draw, x0: float, x1: float, y: float, height: float,
+            fraction: float | None, color: tuple[int, int, int]) -> None:
+    """Rounded bar (panel coordinates) on the ``_SS`` canvas; ``None`` = empty."""
+    _draw_load_bar(draw, x0 * _SS, y * _SS, x1 * _SS, height * _SS, fraction, color)
+
+
 def _render_bars(data: LcdData) -> Image.Image:
     """Render CPU / GPU / liquid as three labelled temperature bars."""
-    img, draw = _new_canvas()
+    img, draw = _hi_canvas()
+    glow = Image.new("RGB", img.size, (0, 0, 0))
+    glow_draw = ImageDraw.Draw(glow)
     cx, cy = CENTER
 
     rows = (
@@ -849,41 +941,49 @@ def _render_bars(data: LcdData) -> Image.Image:
         ("GPU", "gpu", data.gpu_temp, data.gpu_load, _GPU, _HOT_MIN, _HOT_MAX),
         ("LIQUID", "liquid", data.liquid_temp, None, data.ring_color, _LIQUID_MIN, _LIQUID_MAX),
     )
-    row_ys = (cy - 150, cy - 38, cy + 74)
+    row_ys = (cy - 152, cy - 32, cy + 88)
     # One shared width so the bars line up: the chord of the safe circle at the
     # row element farthest from the centre, pulled in from the rim.
-    farthest = max(abs(y - 40 - cy) for y in row_ys)
-    half_w = math.sqrt(max(0.0, SAFE_RADIUS**2 - farthest**2)) - 26.0
+    farthest = max(abs(y - 46 - cy) for y in row_ys)
+    half_w = math.sqrt(max(0.0, SAFE_RADIUS**2 - farthest**2)) - 22.0
     x0, x1 = cx - half_w, cx + half_w
 
-    label_font = _font(30)
-    load_font = _font(26)
-    temp_font = _font(62)
+    bar_h = 18.0
     for (label, kind, temp, load, accent, lo, hi), y in zip(rows, row_ys):
-        _draw_text_anchored(draw, (x0, y + 8), label, label_font, accent, anchor="ls")
+        label_x = x0
+        if kind == "liquid":
+            mark_w = _paste_mark(img, (x0 + 11, y - 6), 32.0, accent)
+            label_x = x0 + (mark_w + 10 if mark_w else 0)
+        _hi_text(draw, (label_x, y + 6), label, 30, accent, anchor="ls")
         if load is not None:
-            lw, _lh = _measure(draw, label, label_font)
-            _draw_text_anchored(
-                draw, (x0 + lw + 14, y + 8), _fmt_load(load), load_font, _TEXT_DIM, anchor="ls"
+            _hi_text(
+                draw, (label_x + _hi_width(draw, label, 30) + 14, y + 6),
+                _fmt_load(load), 24, _TEXT_DIM, anchor="ls",
             )
         text = _fmt_temp(temp) + ("°" if temp is not None else "")
-        _draw_text_anchored(draw, (x1, y + 10), text, temp_font, _temp_color(temp, kind), anchor="rs")
-        _draw_load_bar(
-            draw, x0, y + 34, x1, 14.0, _temp_fraction(temp, lo, hi),
-            _accent_or_alert(temp, kind, accent),
-        )
+        # Three digits ("100°") would reach the load figure at full size.
+        _hi_text(draw, (x1 + (8 if temp is not None else 0), y + 10), text,
+                 70 if len(text) <= 3 else 58,
+                 _temp_color(temp, kind), anchor="rs")
+        bar_y = y + 36
+        color = _accent_or_alert(temp, kind, accent)
+        frac = _temp_fraction(temp, lo, hi)
+        _hi_bar(draw, x0, x1, bar_y, bar_h, frac, color)
+        if frac:
+            # Glow only under the lit part of the bar.
+            fill_w = max((x1 - x0) * frac, bar_h)
+            glow_draw.rounded_rectangle(
+                (x0 * _SS, (bar_y - bar_h / 2) * _SS, (x0 + fill_w) * _SS, (bar_y + bar_h / 2) * _SS),
+                radius=bar_h / 2 * _SS, fill=color,
+            )
 
-    foot_y = cy + 176
-    foot_label_font = _font(22)
-    foot_font = _font(30)
-    for x, label, rpm in ((cx - 92, "PUMP", data.pump_rpm), (cx + 92, "FAN", data.fan_rpm)):
-        _draw_text_anchored(draw, (x, foot_y), label, foot_label_font, _TEXT_DIM, anchor="mm")
-        _draw_text_anchored(
-            draw, (x, foot_y + 30), _fmt_rpm(rpm), foot_font,
-            _TEXT if rpm is not None else _TEXT_DIM, anchor="mm",
-        )
+    foot_y = cy + 192
+    for x, label, rpm in ((cx - 84, "PUMP", data.pump_rpm), (cx + 84, "FAN", data.fan_rpm)):
+        _hi_text(draw, (x, foot_y), label, 21, _TEXT_DIM)
+        _hi_text(draw, (x, foot_y + 30), _fmt_rpm(rpm), 30, _TEXT if rpm is not None else _TEXT_DIM)
+    draw.line((cx * _SS, (foot_y - 10) * _SS, cx * _SS, (foot_y + 42) * _SS), fill=_RING_BG, width=2 * _SS)
 
-    return img
+    return _finish_hi(img, glow)
 
 
 # --------------------------------------------------------------------------- #
