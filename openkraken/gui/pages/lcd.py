@@ -68,6 +68,8 @@ _MODES: list[tuple[str, str]] = [
 
 _IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.webp)"
 _GIF_FILTER = "Animated GIF (*.gif)"
+#: How long the "uploading the GIF" status message stays if no result arrives.
+_GIF_UPLOAD_MSG_MS = 15000
 
 _PREVIEW_PX = 320
 _PREVIEW_REFRESH_MS = 2000
@@ -299,6 +301,14 @@ class LcdPage(QWidget):
         self._path_label.setWordWrap(True)
         self._path_label.setProperty("hint", True)
         fbox.addWidget(self._path_label)
+        self._gif_hint = QLabel(
+            "An animated GIF takes a few seconds to appear after Apply. The "
+            "liquid temperature screen shows while it uploads, and a ring LED "
+            "may briefly turn green."
+        )
+        self._gif_hint.setWordWrap(True)
+        self._gif_hint.setProperty("hint", True)
+        fbox.addWidget(self._gif_hint)
         layout.addWidget(self._file_box)
 
         layout.addStretch(1)
@@ -407,6 +417,7 @@ class LcdPage(QWidget):
         mode = self._current_mode()
         self._sensor_box.setVisible(mode == "sensors")
         self._file_box.setVisible(mode in ("static", "gif"))
+        self._gif_hint.setVisible(mode == "gif")
         self._update_path_label()
         self._refresh_preview()
 
@@ -593,11 +604,30 @@ class LcdPage(QWidget):
         except Exception:
             _LOGGER.exception("apply_lcd failed")
             return
+        if cfg.mode == "gif" and cfg.gif_path:
+            self._announce_gif_upload()
         self._config.lcd = cfg
         try:
             self._config.save()
         except Exception:
             _LOGGER.exception("config.save() failed after applying LCD config")
+
+    def _announce_gif_upload(self) -> None:
+        """Tell the user a GIF apply is under way; the engine's result replaces it.
+
+        A GIF is several megabytes and the cooler needs a moment before it shows
+        it, so without this the screen appears to ignore Apply for a few seconds.
+        The timeout only matters if no result ever arrives (cooler unplugged).
+        """
+        window = self.window()
+        bar = window.statusBar() if hasattr(window, "statusBar") else None
+        if bar is None:
+            return
+        bar.setStyleSheet("")
+        bar.showMessage(
+            "Uploading the GIF to the cooler… it appears on the screen in a few seconds.",
+            _GIF_UPLOAD_MSG_MS,
+        )
 
     def _clear_stored_media(self) -> None:
         """Ask the engine to erase the cooler's onboard media buckets."""

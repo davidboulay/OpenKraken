@@ -109,6 +109,15 @@ _LCD_CLEAR_RETRIES = 2
 #: desynced queue and fails identically.
 _LCD_HANDSHAKE_RETRIES = 3
 
+#: Seconds to wait before each re-sent "show this bucket" command after a GIF
+#: upload.  The 2024 Elite (fw 1.2.0) acknowledges a switch sent right after
+#: the end of an ~11 MB GIF transfer with a success code but keeps showing the
+#: previous screen (the liquid screen after a bucket clear); the same command
+#: one second later takes effect (hardware-observed).  The firmware exposes no
+#: "ready" signal, so the switch is simply repeated; the second, later repeat
+#: is margin for larger files.
+_LCD_GIF_SWITCH_REASSERT_DELAYS = (1.0, 1.5)
+
 #: USB product IDs on which the bucket-ring sensor streamer
 #: (:meth:`KrakenDevice.set_lcd_sensor_frame`) is known to be stable: it was
 #: developed and soak-tested on the Kraken 2024 Elite (1e71:3012).  Every other
@@ -386,6 +395,10 @@ class KrakenDevice:
         self._lcd_guard_active: bool = False
         #: Per-bucket result of the most recent ``_setup_bucket`` while guarding.
         self._lcd_setup_ok: dict[int, bool] = {}
+        #: Data bucket the driver last switched the panel to during a guarded
+        #: upload; lets :meth:`set_lcd_gif` repeat that switch once the firmware
+        #: is ready (see :data:`_LCD_GIF_SWITCH_REASSERT_DELAYS`).
+        self._lcd_last_data_bucket: int | None = None
         #: Believed position in the LCD bucket ring (0..``_LCD_RING_BUCKETS``-1) of
         #: the frame last successfully switched to -- i.e. what *should* be on
         #: screen.  ``None`` until the first sensor frame lands.  May drift from the
@@ -466,6 +479,7 @@ class KrakenDevice:
             if self._lcd_guard_active and mode != 0x2:
                 if not self._lcd_setup_ok.get(bucket_index, True):
                     return False
+                self._lcd_last_data_bucket = bucket_index
             return orig_switch(bucket_index, mode)
 
         dev._setup_bucket = guarded_setup
@@ -777,9 +791,70 @@ class KrakenDevice:
 
     def set_lcd_gif(self, gif_path: str) -> bool:
         """Upload an animated GIF to the LCD (blocking)."""
+        self._lcd_last_data_bucket = None
+        self._free_lcd_buckets_for_gif()
         ok = self._set_screen("gif", str(gif_path))
         self._lcd_stream_needs_reinit = True
+        if ok:
+            self._reassert_gif_switch()
         return ok
+
+    def _free_lcd_buckets_for_gif(self) -> None:
+        """Empty the LCD buckets before a GIF upload. Best-effort, never raises.
+
+        A GIF takes up to the whole bucket memory, and the firmware refuses to
+        delete the bucket that is on screen.  Without this, re-applying a GIF
+        while one is playing costs two full uploads that the firmware rejects
+        before the retry path clears the buckets anyway (~7 s for an 11 MB
+        file).  Clearing first shows the liquid screen for the duration of the
+        upload, which is what the retry path ended up doing too.
+        """
+        with self._lock:
+            dev = self._dev
+            if dev is None or not self._connected:
+                return
+            try:
+                self._flush_hid_reports("gif pre-clear")
+                dev._delete_all_buckets()  # noqa: SLF001
+            except AssertionError as exc:
+                self._flush_hid_reports("gif pre-clear")
+                logger.debug("LCD gif: bucket pre-clear got no reply (%s)", exc)
+            except Exception:  # noqa: BLE001 - the upload that follows reports real I/O loss
+                logger.debug("LCD gif: bucket pre-clear failed", exc_info=True)
+
+    def _reassert_gif_switch(self) -> None:
+        """Repeat the bucket switch after a GIF upload. Best-effort, never raises.
+
+        The firmware accepts the driver's switch, sent the instant the transfer
+        ends, without acting on it while it is still taking in a large GIF, so
+        the panel stays on the previous screen.  Repeating the switch a moment
+        later is what actually puts the GIF on screen.  The lock is released
+        while waiting so cooling and status reads are not held up.
+        """
+        bucket = self._lcd_last_data_bucket
+        if bucket is None:
+            return
+        for delay in _LCD_GIF_SWITCH_REASSERT_DELAYS:
+            time.sleep(delay)
+            with self._lock:
+                dev = self._dev
+                if dev is None or not self._connected:
+                    return
+                try:
+                    # Match the reply by prefix: the driver's own switch reads
+                    # whichever report comes next, usually a status broadcast.
+                    self._flush_hid_reports("gif switch")
+                    dev._write([0x38, 0x1, 0x4, bucket])  # noqa: SLF001
+                    accepted = dev._read_until_first_match(  # noqa: SLF001
+                        {b"\x39\x01": lambda msg: msg[14] == 0x1}
+                    )
+                    logger.debug("LCD gif: re-sent switch to bucket %d (accepted=%s)", bucket, accepted)
+                except AssertionError as exc:
+                    self._flush_hid_reports("gif switch")
+                    logger.debug("LCD gif: switch re-send got no reply (%s)", exc)
+                except Exception:  # noqa: BLE001 - the next device call reports real I/O loss
+                    logger.debug("LCD gif: switch re-send failed", exc_info=True)
+                    return
 
     #: Names of the private liquidctl primitives the double-buffered sensor
     #: uploader needs; absence (older/newer driver) falls back to set_lcd_static.
