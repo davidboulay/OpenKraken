@@ -1,0 +1,42 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Mon, 07 Dec 2026 21:06:53 +0000
+Label: OpenKraken
+Origin: OpenKraken
+Suite: stable
+MD5Sum:
+ c61f1c9c94b34dfdcd676295713e1f4b            20141 Packages
+ d4732037dc7d5cc571fbd75cc788ca7a             2680 Packages.gz
+ 3ea949ebc1d3cfc8dc0337902dec1992              144 Release
+SHA1:
+ c47297c7e772580d71b6d4e1d9b53066a5249891            20141 Packages
+ b49cd30bdc59f65d706e2a0738fdda392f3ea143             2680 Packages.gz
+ 1bffd227a641dc887545762515a90d7123f3ea3f              144 Release
+SHA256:
+ 19110406e73a5085f086e3316f021ee9588233a1df47097a7e34afb18096b428            20141 Packages
+ 170c232d73679e340900bc36c3958d802380e2e9e4e5bbf62a30ba60f5091446             2680 Packages.gz
+ cf0cc2be2f9a1f42ff476266462a18e0774cdeccd030bc6cc5335926b0e2abb1              144 Release
+SHA512:
+ 370ad0ac326675866080344fdb07637e8a55b5b474b74bab8674b7bde4110e58e195b76db27e8c41707bb083d4860b18ae2ef14b07f5154250974b2a3661dc05            20141 Packages
+ e7e0317e3ad3a4073c09fa5ef24ee618f8d9ff5107faf11657c42aa39a45359e02cf1e02e8214065e72dd81c82584f60a7702fb5ca4059c0e5ebdccde5e417e8             2680 Packages.gz
+ 10ec422e601371cd3ff3e185dc71771c0ca5e605c7e2be563107f39665022ee66bb6e87d1dc40824365caaae1e0543e624cbb32dc395160158641b5afc860019              144 Release
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEECgdPw70XYmAByGybSDgc0dhay4AFAmsXH+0ACgkQSDgc0dha
+y4DGIQ//TNO+tGgWK4HOSsyP0YqRIJkNCq/q6B+2Q2rM3yVMo59nLQ4MFySHCa/B
+I+uC90y6ArL4JYTHQqP6nB/q6+EOwyLEVuOTtMUoss/haItRs6vobd9h8EPtequf
+nBT/mzUvyGznCgko2OqqIpL0TlGhKa4bfRgqr4316t6ynJbCvEGPo54Fo335O5Fq
+z3d26ancWkHPeBsDdeFv2BPg37srS4xN+RGvdjG3bmCw904f3IVUklTGg962e8Nc
+JZSNaiBVVX0wqRsW0n8EzKOJVu8tYc4unYSSTQlJ010aNLnwd8TTPhuLAOm1Tv6Y
+BS52tXlVAPphpm8TiZQe0AWWL8vQkj+zTLV9AhUwfqp1PjWP5nkkSEvg364BWLaL
+cqHOnFR9TPZqNscz5X+7hOacCVPkZgsWySDTvrBLdfgLC3tjed9E55gOmOFwYVVZ
+ZnYzxay7HHrdSjC4acpn13abVkIsDqF1yovo/jlfnkiu6Npz9ZMZb1Pe+kQhnF+q
+0DP9ubSwRD63MDyl/uQ7NYRmbdXU/rKgCA9qCuKcYsbsPv56fpZCk1a93DIul28F
+wHIRlx9fhVW9az8YQHC8+2utae88i8qGfuil2jwaRXDnJMlR8y+Pb6KPV1dpNxDp
+PSE+HYA+nfH657vWboTyMZAF+kMm+Agp8bRHX1NX6wK+KEc/t8E=
+=s9sE
+-----END PGP SIGNATURE-----
