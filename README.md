@@ -339,7 +339,11 @@ channels are detected automatically from the driver:
 | Kraken 2023                   | `1e71:300e`   | 240×240   |
 | Kraken 2023 Elite             | `1e71:300c`   | 640×640   |
 | **Kraken 2024 Elite RGB**     | `1e71:3012`   | 640×640   |
-| Kraken 2024 Plus              | `1e71:3014`   | 240×240   |
+| Kraken 2024 Plus              | `1e71:3014`   | 240×240 ¹ |
+
+¹ Cooling and lighting work with stock liquidctl. LCD uploads on the Plus need
+the fix in [liquidctl PR #912](https://github.com/liquidctl/liquidctl/pull/912),
+which is not in a liquidctl release yet.
 
 The non-LCD Kraken X-series and other NZXT coolers are out of scope (no screen).
 

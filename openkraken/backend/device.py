@@ -251,6 +251,11 @@ _ACCESSORY_LED_COUNTS: dict[int, int] = {
     0x1C: 16,  # F280 RGB Core (radiator-kit aggregate, 2x 8-LED fans) —
     #            HW-CONFIRMED by a Kraken 2024 Elite 280 RGB owner (issue #5)
     0x1D: 24,  # F360 RGB Core (radiator-kit aggregate)
+    0x29: 16,  # Kraken 2024 Plus 240 fans (2x 8 LEDs) — HW-CONFIRMED by a
+    #            Kraken 2024 Plus 240 RGB owner (issue #12). The Plus has no
+    #            pump ring: this id arrives on channel 0, the "ring" channel.
+    0x2A: 24,  # Kraken 2024 Plus 360 fans (3x 8 LEDs) — from OpenRGB's table,
+    #            not hardware-tested here
 }
 _FALLBACK_ACCESSORY_LEDS = 8
 

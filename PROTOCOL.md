@@ -216,6 +216,8 @@ channel's total LED count (then apply the §4 packet-split rule). Relevant IDs:
 | `0x18` | F120 RGB Core | 8 | [OpenRGB] |
 | `0x1B` | F240 RGB Core | (24 — verify) | [OpenRGB/util.py — see note] |
 | `0x1D` | F360 RGB Core | 24 | [OpenRGB][util.py] |
+| `0x29` | Kraken 2024 Plus 240 fans (2×8), on channel 0 | 16 | hardware report, issue #12 |
+| `0x2A` | Kraken 2024 Plus 360 fans (3×8) | 24 | [OpenRGB] |
 
 > Note on `0x1B`/`0x1D`: these are *radiator-kit* aggregate IDs. The per-fan Core count is 8 (`0x17`/`0x18`).
 > Whether a given chain enumerates as N×(8-LED fan) or as one aggregate ID is **device-dependent — read it
