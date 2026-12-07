@@ -69,6 +69,11 @@ _SPEEDS: list[tuple[str, str]] = [
 # Preview geometry.
 _PREVIEW_PX = 200
 _PREVIEW_RING_LEDS = 24  # ring LED count assumed by the preview (PROTOCOL.md §2)
+
+#: Accessory id of the pump ring around the LCD (Kraken 2024 Elite). A cooler
+#: whose channel 0 reports accessories but not this one has no ring: channel 0
+#: drives its radiator fans instead (Kraken 2024 Plus, issue #14).
+_PUMP_RING_ACCESSORY_ID = 0x1E
 _PREVIEW_DOT_RADIUS = 7.0
 _PREVIEW_TICK_MS = 1000  # 1 Hz, matching the device's ~1 FPS limit (PROTOCOL.md §5)
 
@@ -532,6 +537,7 @@ class LightingPage(QWidget):
         preview_layout.setSpacing(8)
         preview_layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
         ptitle = QLabel("Ring preview")
+        self._preview_title = ptitle
         ptitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ptitle.setProperty("hint", True)
         preview_layout.addWidget(ptitle)
@@ -620,10 +626,29 @@ class LightingPage(QWidget):
         self._dim(self._fans_panel, (not enabled) or sync)
 
     def _refresh_detected(self) -> None:
-        """Show detected per-channel LED counts from the device, if known."""
+        """Fit the page to the detected lighting layout and show its LED counts.
+
+        The default layout is the Kraken 2024 Elite's: a pump ring on channel 0
+        and the fan chain on channel 1.  A cooler with no ring (Kraken 2024
+        Plus) drives its radiator fans from channel 0 and has nothing on
+        channel 1, so there the first panel is the fans, and the second panel
+        and the sync toggle are hidden.  Only labels and visibility change: the
+        first panel still writes the backend's "ring" channel.
+        """
+        fans_only = self._fans_only_layout()
+        self._ring_panel.setTitle("Radiator Fans" if fans_only else "Ring")
+        self._fans_panel.setVisible(not fans_only)
+        self._sync_check.setVisible(not fans_only)
+        self._preview_title.setText("Fans preview" if fans_only else "Ring preview")
+
         counts = self._detected_led_counts()
         ring = counts.get("ring")
         fans = counts.get("fans")
+        if fans_only:
+            self._detected_label.setText(
+                f"Radiator fans: {ring} LEDs (detected)" if ring is not None else ""
+            )
+            return
         if ring is None and fans is None:
             self._detected_label.setText("")
             return
@@ -633,6 +658,23 @@ class LightingPage(QWidget):
         if fans is not None:
             parts.append(f"Fans: {fans} LEDs")
         self._detected_label.setText(" · ".join(parts) + " (detected)")
+
+    def _fans_only_layout(self) -> bool:
+        """True when channel 0 drives radiator fans and there is no pump ring.
+
+        Read from ``device.lighting_info.accessories``: channel 0 ("ring")
+        reports at least one accessory, none of them the pump ring, and channel
+        1 ("fans") reports none.  Unknown until the cooler has been queried, so
+        this is False (the Elite layout) while disconnected.
+        """
+        device = getattr(self._engine, "device", None)
+        info = getattr(device, "lighting_info", None) if device is not None else None
+        accessories = getattr(info, "accessories", None) if info is not None else None
+        if not isinstance(accessories, dict):
+            return False
+        first = accessories.get("ring") or []
+        second = accessories.get("fans") or []
+        return bool(first) and not second and _PUMP_RING_ACCESSORY_ID not in first
 
     def _detected_led_counts(self) -> dict[str, int]:
         """Read ``device.lighting_info.led_counts`` defensively (may be absent)."""
@@ -676,6 +718,8 @@ class LightingPage(QWidget):
     # ------------------------------------------------------------------ preview
     def showEvent(self, event) -> None:  # noqa: D102 - Qt override
         super().showEvent(event)
+        # The cooler may have connected (or changed) since the page was built.
+        self._refresh_detected()
         self._reset_preview_origin()
         self._timer.start()
         self._refresh_preview()
@@ -687,8 +731,9 @@ class LightingPage(QWidget):
     def _refresh_preview(self) -> None:
         if not self.isVisible():
             return
-        # The preview always shows the RING channel (the pump ring is what the
-        # round widget depicts). When sync is on this is also what the fans get.
+        # The preview always shows channel 0: the pump ring the round widget
+        # depicts, or the radiator fans on a cooler with no ring. When sync is
+        # on this is also what the fans get.
         panel = self._ring_panel
         cfg = panel.build_config()
         led_count = self._led_count_for("ring", _PREVIEW_RING_LEDS)
