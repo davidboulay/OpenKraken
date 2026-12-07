@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
 
 from openkraken import __version__
 from openkraken.backend import updater
+from openkraken.gui.theme import COLORS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from openkraken.backend.engine import ControlEngine
@@ -103,7 +104,7 @@ class SettingsPage(QWidget):
         self._config = config
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
+        root.setContentsMargins(24, 4, 24, 20)
         root.setSpacing(12)
 
         # Scrollable content so the boxes never overflow / overlap on a short
@@ -114,7 +115,7 @@ class SettingsPage(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget()
         inner = QVBoxLayout(content)
-        inner.setContentsMargins(0, 0, 8, 0)  # right pad for the scrollbar
+        inner.setContentsMargins(0, 0, 0, 0)
         inner.setSpacing(14)
         inner.addWidget(self._build_app_box())
         # Device and About side by side to use the horizontal space.
@@ -130,6 +131,7 @@ class SettingsPage(QWidget):
         save_row = QHBoxLayout()
         save_row.addStretch(1)
         self._save_button = QPushButton("Save")
+        self._save_button.setProperty("primary", True)
         self._save_button.clicked.connect(self._save)
         save_row.addWidget(self._save_button)
         root.addLayout(save_row)
@@ -147,10 +149,14 @@ class SettingsPage(QWidget):
     def _build_app_box(self) -> QWidget:
         box = QGroupBox("Application")
         form = QFormLayout(box)
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(12)
+        form.setContentsMargins(12, 8, 12, 10)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(10)
+        # Fields keep their natural width instead of stretching across the card.
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
 
         self._poll_spin = QDoubleSpinBox()
+        self._poll_spin.setMinimumWidth(120)
         self._poll_spin.setRange(0.5, 5.0)
         self._poll_spin.setSingleStep(0.5)
         self._poll_spin.setDecimals(1)
@@ -158,16 +164,23 @@ class SettingsPage(QWidget):
         form.addRow("Poll interval", self._poll_spin)
 
         self._history_spin = QSpinBox()
+        self._history_spin.setMinimumWidth(120)
         self._history_spin.setRange(60, 3600)
         self._history_spin.setSingleStep(60)
         self._history_spin.setSuffix(" s")
         form.addRow("History window", self._history_spin)
 
+        divider = QFrame()
+        divider.setProperty("divider", True)
+        form.addRow(divider)
+
         self._start_min = QCheckBox("Start minimized")
-        form.addRow("", self._start_min)
+        self._start_min.setProperty("switch", True)
+        form.addRow(self._start_min)
 
         self._close_tray = QCheckBox("Close to tray")
-        form.addRow("", self._close_tray)
+        self._close_tray.setProperty("switch", True)
+        form.addRow(self._close_tray)
 
         self._run_background = QCheckBox(
             "Keep running in background when closed (no tray)"
@@ -177,18 +190,21 @@ class SettingsPage(QWidget):
             "cooling/lighting active. Reopen by launching OpenKraken again. "
             "Press Ctrl+Q to quit."
         )
-        form.addRow("", self._run_background)
+        self._run_background.setProperty("switch", True)
+        form.addRow(self._run_background)
 
         self._apply_start = QCheckBox("Apply saved settings on start")
-        form.addRow("", self._apply_start)
+        self._apply_start.setProperty("switch", True)
+        form.addRow(self._apply_start)
 
         return box
 
     def _build_device_box(self) -> QWidget:
         box = QGroupBox("Device")
         form = QFormLayout(box)
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(8)
+        form.setContentsMargins(12, 8, 12, 10)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(10)
 
         self._model_label = QLabel("—")
         form.addRow("Model", self._model_label)
@@ -211,7 +227,8 @@ class SettingsPage(QWidget):
     def _build_about_box(self) -> QWidget:
         box = QGroupBox("About")
         layout = QVBoxLayout(box)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 8, 12, 10)
+        layout.setSpacing(8)
 
         version = QLabel(f"OpenKraken v{__version__}")
         layout.addWidget(version)
@@ -230,6 +247,7 @@ class SettingsPage(QWidget):
 
         # --- Updates -----------------------------------------------------
         self._auto_update = QCheckBox("Check for updates on launch")
+        self._auto_update.setProperty("switch", True)
         self._auto_update.setChecked(bool(getattr(self._config, "check_updates_on_start", True)))
         layout.addWidget(self._auto_update)
 
@@ -342,12 +360,12 @@ class SettingsPage(QWidget):
     def _set_connection(self, connected: bool, description: str) -> None:
         if connected:
             self._conn_label.setText("Connected")
-            self._conn_label.setStyleSheet("color: #34d399;")
+            self._conn_label.setStyleSheet(f"color: {COLORS['ok']};")
             if description:
                 self._model_label.setText(description)
         else:
             self._conn_label.setText("Disconnected")
-            self._conn_label.setStyleSheet("color: #ef4444;")
+            self._conn_label.setStyleSheet(f"color: {COLORS['crit']};")
 
     # ------------------------------------------------------------------ slots
     def _on_connection_changed(self, connected: bool, description: str) -> None:

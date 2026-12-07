@@ -14,12 +14,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -62,6 +64,9 @@ _GAUGE_MIN_WIDTH = 120
 # ("Liquid") and for the window picker to sit whole.
 _CONTROL_MIN_WIDTH = 96
 
+# Shortest a history graph may get before the page scrolls instead.
+_GRAPH_MIN_HEIGHT = 140
+
 
 def _fmt(value: float | int | None, fmt: str = "{:.0f}") -> str:
     """Format a possibly-``None`` numeric value, falling back to ``"--"``."""
@@ -90,13 +95,26 @@ class DashboardPage(QWidget):
         # configured history; otherwise the smallest.
         self._window_seconds = _WINDOWS[1][1]
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(14)
+        # The content sits in a scroll area: when the gauges wrap to a second
+        # row on a narrow window the page needs more height than a short window
+        # has, and without scrolling Qt overlaps the rows instead.
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setContentsMargins(24, 4, 24, 20)
+        root.setSpacing(12)
 
         root.addWidget(self._build_gauges())
         root.addWidget(self._build_controls())
         root.addLayout(self._build_graphs(), stretch=1)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(content)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
 
         # Listen for samples. The signal carries (DeviceStatus, SystemSnapshot)
         # as plain objects (pyqtSignal(object, object)).
@@ -138,9 +156,10 @@ class DashboardPage(QWidget):
         return row
 
     def _build_controls(self) -> QWidget:
-        box = QGroupBox("Display")
+        # A plain row, not a card: these only filter the graphs below.
+        box = QWidget()
         outer = QVBoxLayout(box)
-        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setContentsMargins(4, 4, 0, 0)
 
         # Same reasoning as the gauges: one checkbox per squeezed grid column
         # sheared the labels ("Liquid" -> "Li") once the window went narrow.
@@ -162,7 +181,9 @@ class DashboardPage(QWidget):
         picker_row = QHBoxLayout(picker)
         picker_row.setContentsMargins(0, 0, 0, 0)
         picker_row.setSpacing(6)
-        picker_row.addWidget(QLabel("Window"))
+        window_label = QLabel("History")
+        window_label.setProperty("hint", True)
+        picker_row.addWidget(window_label)
         self._window_combo = QComboBox()
         for label, _seconds in _WINDOWS:
             self._window_combo.addItem(label)
@@ -183,6 +204,8 @@ class DashboardPage(QWidget):
         self._speed_graph = TimeSeriesGraph(y_label="rpm", y_min=0)
         self._speed_graph.set_window_seconds(self._window_seconds)
 
+        for graph in (self._temp_graph, self._speed_graph):
+            graph.setMinimumHeight(_GRAPH_MIN_HEIGHT)
         col.addWidget(self._temp_graph, stretch=1)
         col.addWidget(self._speed_graph, stretch=1)
         return col

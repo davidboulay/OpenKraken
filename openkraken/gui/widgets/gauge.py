@@ -23,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 # Qt angles are measured in 1/16 degree, counter-clockwise from 3 o'clock.
 _ARC_START_DEG = 225.0      # visual start (bottom-left)
 _ARC_SPAN_DEG = -270.0      # clockwise sweep to bottom-right
-_PEN_WIDTH = 10.0
+_PEN_WIDTH = 8.0
 
 
 class GaugeTile(QWidget):
@@ -104,17 +104,17 @@ class GaugeTile(QWidget):
             return
 
         # Panel background.
-        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setPen(QPen(QColor(COLORS["border"])))
         painter.setBrush(QColor(COLORS["panel"]))
-        painter.drawRoundedRect(QRectF(0, 0, w, h), 10, 10)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 12, 12)
 
         # --- Title -----------------------------------------------------
-        title_font = QFont("DejaVu Sans")
-        title_font.setPixelSize(13)
+        title_font = QFont(self.font())
+        title_font.setPixelSize(12)
         title_font.setBold(True)
         painter.setFont(title_font)
         painter.setPen(QPen(QColor(COLORS["text_dim"])))
-        title_rect = QRectF(0, 8, w, 20)
+        title_rect = QRectF(0, 11, w, 20)
         painter.drawText(title_rect, int(Qt.AlignmentFlag.AlignCenter), self._title)
 
         # --- Arc geometry ---------------------------------------------
@@ -130,7 +130,7 @@ class GaugeTile(QWidget):
         arc_rect = QRectF(arc_x, arc_y, diameter, diameter)
 
         # Track (full 270-degree arc, dim).
-        track_pen = QPen(QColor(COLORS["panel2"]))
+        track_pen = QPen(QColor(COLORS["panel3"]))
         track_pen.setWidthF(_PEN_WIDTH)
         track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(track_pen)
@@ -161,7 +161,7 @@ class GaugeTile(QWidget):
         else:
             value_text = f"{self._value:.1f}"
 
-        value_font = QFont("DejaVu Sans")
+        value_font = QFont(self.font())
         value_font.setBold(True)
         value_font.setPixelSize(max(18, int(diameter * 0.30)))
         painter.setFont(value_font)
@@ -172,7 +172,7 @@ class GaugeTile(QWidget):
 
         # Unit, drawn small just under the value.
         if self._unit and self._value is not None:
-            unit_font = QFont("DejaVu Sans")
+            unit_font = QFont(self.font())
             unit_font.setPixelSize(max(10, int(diameter * 0.11)))
             painter.setFont(unit_font)
             painter.setPen(QPen(QColor(COLORS["text_dim"])))
@@ -186,7 +186,7 @@ class GaugeTile(QWidget):
 
         # --- Sub-line --------------------------------------------------
         if self._sub_text:
-            sub_font = QFont("DejaVu Sans")
+            sub_font = QFont(self.font())
             sub_font.setPixelSize(12)
             painter.setFont(sub_font)
             painter.setPen(QPen(QColor(COLORS["text_dim"])))

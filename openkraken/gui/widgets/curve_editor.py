@@ -333,7 +333,7 @@ class CurveEditor(QWidget):
         if dim:
             label_color.setAlpha(110)
 
-        font = QFont("DejaVu Sans")
+        font = QFont(self.font())
         font.setPixelSize(10)
         painter.setFont(font)
         fm = QFontMetrics(font)

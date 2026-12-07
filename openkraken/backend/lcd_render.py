@@ -45,6 +45,8 @@ STYLES: dict[str, str] = {
     "liquid_ring": "Liquid ring",      # huge liquid temp, purple arc gauge around rim
     "cpu_gpu": "CPU / GPU split",      # two half-dials: CPU temp+load top, GPU temp+load bottom
     "triple": "All sensors",           # liquid center-big, cpu left, gpu right, pump/fan footer
+    "dual_ring": "CPU / GPU rings",    # two concentric temp arcs, CPU | GPU centre, liquid below
+    "bars": "Temperature bars",        # CPU / GPU / liquid rows with bars, pump/fan footer
 }
 
 # --------------------------------------------------------------------------- #
@@ -738,6 +740,153 @@ def _render_triple(data: LcdData) -> Image.Image:
 
 
 # --------------------------------------------------------------------------- #
+# Style: dual_ring
+# --------------------------------------------------------------------------- #
+
+#: Temperature range the CPU / GPU arcs and bars span (°C).
+_HOT_MIN = 20.0
+_HOT_MAX = 100.0
+
+
+def _temp_fraction(value: float | None, lo: float, hi: float) -> float | None:
+    """Position of *value* within ``lo..hi`` as 0..1, or ``None`` if unknown."""
+    if value is None:
+        return None
+    return max(0.0, min(1.0, (value - lo) / (hi - lo)))
+
+
+def _accent_or_alert(value: float | None, kind: str, accent: tuple[int, int, int]) -> tuple[int, int, int]:
+    """*accent* below the warn threshold, amber/red above it."""
+    color = _temp_color(value, kind)
+    return accent if color in (_TEXT, _TEXT_DIM) else color
+
+
+def _draw_value_arc(
+    draw: ImageDraw.ImageDraw,
+    fraction: float | None,
+    radius: float,
+    color: tuple[int, int, int],
+    track_w: int,
+    arc_w: int,
+) -> None:
+    """Draw a 270° track at *radius* and a value arc covering *fraction* of it."""
+    box = _arc_bbox(radius)
+    draw.arc(box, start=_ARC_START, end=_ARC_START + _ARC_SWEEP, fill=_RING_BG, width=track_w)
+    if not fraction:
+        return
+    sweep = _ARC_SWEEP * fraction
+    if sweep > 0.5:
+        draw.arc(box, start=_ARC_START, end=_ARC_START + sweep, fill=color, width=arc_w)
+
+
+def _render_dual_ring(data: LcdData) -> Image.Image:
+    """Render two concentric arcs (CPU outside, GPU inside) around both temps."""
+    img, draw = _new_canvas()
+    cx, cy = CENTER
+
+    outer = SAFE_RADIUS - 14.0
+    inner = outer - 36.0
+    _draw_value_arc(
+        draw, _temp_fraction(data.cpu_temp, _HOT_MIN, _HOT_MAX), outer,
+        _accent_or_alert(data.cpu_temp, "cpu", _CPU), track_w=12, arc_w=20,
+    )
+    _draw_value_arc(
+        draw, _temp_fraction(data.gpu_temp, _HOT_MIN, _HOT_MAX), inner,
+        _accent_or_alert(data.gpu_temp, "gpu", _GPU), track_w=12, arc_w=20,
+    )
+
+    label_font = _font(32)
+    temp_font = _font(88)
+    load_font = _font(30)
+    row_y = cy - 34
+
+    def _column(x: float, label: str, accent: tuple[int, int, int], kind: str,
+                temp: float | None, load: float | None) -> None:
+        _draw_text_anchored(draw, (x, row_y - 78), label, label_font, accent, anchor="mm")
+        text = _fmt_temp(temp) + ("°" if temp is not None else "")
+        # Three digits ("100°") would run into the divider at full size.
+        font = temp_font if len(text) <= 3 else _font(70)
+        _draw_text_anchored(draw, (x, row_y), text, font, _temp_color(temp, kind), anchor="mm")
+        _draw_text_anchored(
+            draw, (x, row_y + 66), _fmt_load(load), load_font,
+            _TEXT_DIM, anchor="mm",
+        )
+
+    _column(cx - 104, "CPU", _CPU, "cpu", data.cpu_temp, data.cpu_load)
+    _column(cx + 104, "GPU", _GPU, "gpu", data.gpu_temp, data.gpu_load)
+    draw.line((cx, row_y - 56, cx, row_y + 74), fill=_RING_BG, width=2)
+
+    # Liquid temperature in the opening of the arcs, marked with the droplet.
+    liquid_y = cy + 150
+    liquid_font = _font(50)
+    liquid_text = _fmt_temp(data.liquid_temp) + ("°C" if data.liquid_temp is not None else "")
+    tw, _th = _measure(draw, liquid_text, liquid_font)
+    mark = _load_app_mark(target_h=40)
+    mark_w = (mark.width + 12) if mark is not None else 0
+    x0 = cx - (mark_w + tw) / 2.0
+    if mark is not None:
+        img.paste(mark, (int(x0), int(liquid_y - mark.height / 2)), mark)
+    _draw_text_anchored(
+        draw, (x0 + mark_w, liquid_y), liquid_text, liquid_font,
+        _temp_color(data.liquid_temp, "liquid"), anchor="lm",
+    )
+
+    return img
+
+
+# --------------------------------------------------------------------------- #
+# Style: bars
+# --------------------------------------------------------------------------- #
+
+
+def _render_bars(data: LcdData) -> Image.Image:
+    """Render CPU / GPU / liquid as three labelled temperature bars."""
+    img, draw = _new_canvas()
+    cx, cy = CENTER
+
+    rows = (
+        ("CPU", "cpu", data.cpu_temp, data.cpu_load, _CPU, _HOT_MIN, _HOT_MAX),
+        ("GPU", "gpu", data.gpu_temp, data.gpu_load, _GPU, _HOT_MIN, _HOT_MAX),
+        ("LIQUID", "liquid", data.liquid_temp, None, data.ring_color, _LIQUID_MIN, _LIQUID_MAX),
+    )
+    row_ys = (cy - 150, cy - 38, cy + 74)
+    # One shared width so the bars line up: the chord of the safe circle at the
+    # row element farthest from the centre, pulled in from the rim.
+    farthest = max(abs(y - 40 - cy) for y in row_ys)
+    half_w = math.sqrt(max(0.0, SAFE_RADIUS**2 - farthest**2)) - 26.0
+    x0, x1 = cx - half_w, cx + half_w
+
+    label_font = _font(30)
+    load_font = _font(26)
+    temp_font = _font(62)
+    for (label, kind, temp, load, accent, lo, hi), y in zip(rows, row_ys):
+        _draw_text_anchored(draw, (x0, y + 8), label, label_font, accent, anchor="ls")
+        if load is not None:
+            lw, _lh = _measure(draw, label, label_font)
+            _draw_text_anchored(
+                draw, (x0 + lw + 14, y + 8), _fmt_load(load), load_font, _TEXT_DIM, anchor="ls"
+            )
+        text = _fmt_temp(temp) + ("°" if temp is not None else "")
+        _draw_text_anchored(draw, (x1, y + 10), text, temp_font, _temp_color(temp, kind), anchor="rs")
+        _draw_load_bar(
+            draw, x0, y + 34, x1, 14.0, _temp_fraction(temp, lo, hi),
+            _accent_or_alert(temp, kind, accent),
+        )
+
+    foot_y = cy + 176
+    foot_label_font = _font(22)
+    foot_font = _font(30)
+    for x, label, rpm in ((cx - 92, "PUMP", data.pump_rpm), (cx + 92, "FAN", data.fan_rpm)):
+        _draw_text_anchored(draw, (x, foot_y), label, foot_label_font, _TEXT_DIM, anchor="mm")
+        _draw_text_anchored(
+            draw, (x, foot_y + 30), _fmt_rpm(rpm), foot_font,
+            _TEXT if rpm is not None else _TEXT_DIM, anchor="mm",
+        )
+
+    return img
+
+
+# --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 
@@ -745,6 +894,8 @@ _RENDERERS = {
     "liquid_ring": _render_liquid_ring,
     "cpu_gpu": _render_cpu_gpu,
     "triple": _render_triple,
+    "dual_ring": _render_dual_ring,
+    "bars": _render_bars,
 }
 
 

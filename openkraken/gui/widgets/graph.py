@@ -199,9 +199,9 @@ class TimeSeriesGraph(QWidget):
             return
 
         # Panel background.
-        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setPen(QPen(QColor(COLORS["border"])))
         painter.setBrush(QColor(COLORS["panel"]))
-        painter.drawRoundedRect(QRectF(0, 0, w, h), 10, 10)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 12, 12)
 
         plot = QRectF(
             _MARGIN_LEFT,
@@ -228,7 +228,7 @@ class TimeSeriesGraph(QWidget):
         def to_y(v: float) -> float:
             return plot.bottom() - (v - y_lo) / y_span * plot.height()
 
-        tick_font = QFont("DejaVu Sans")
+        tick_font = QFont(self.font())
         tick_font.setPixelSize(10)
         painter.setFont(tick_font)
         fm = QFontMetrics(tick_font)
@@ -327,7 +327,7 @@ class TimeSeriesGraph(QWidget):
 
         if not self._series:
             return
-        legend_font = QFont("DejaVu Sans")
+        legend_font = QFont(self.font())
         legend_font.setPixelSize(11)
         legend_font.setBold(True)
         painter.setFont(legend_font)

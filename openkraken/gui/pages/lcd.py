@@ -29,17 +29,21 @@ from PyQt6.QtGui import (
     QPixmap,
 )
 from PyQt6.QtWidgets import (
+    QBoxLayout,
     QButtonGroup,
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -48,6 +52,7 @@ from PyQt6.QtWidgets import (
 
 from openkraken.backend import lcd_render
 from openkraken.config import LcdConfig
+from openkraken.gui.theme import COLORS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from openkraken.backend.device import DeviceStatus
@@ -71,7 +76,9 @@ _GIF_FILTER = "Animated GIF (*.gif)"
 #: How long the "uploading the GIF" status message stays if no result arrives.
 _GIF_UPLOAD_MSG_MS = 15000
 
-_PREVIEW_PX = 320
+_PREVIEW_PX = 288
+#: Page width under which the preview column stacks below the settings cards.
+_STACK_BELOW_PX = 840
 _PREVIEW_REFRESH_MS = 2000
 
 # Orientation combo entries: degrees.
@@ -120,7 +127,7 @@ class RoundPreview(QLabel):
         painter.setClipPath(path)
 
         # Backdrop matching the device's near-black face.
-        painter.fillRect(rect, QColor("#0d0e12"))
+        painter.fillRect(rect, QColor("#07080b"))
 
         if self._source is not None and not self._source.isNull():
             scaled = self._source.scaled(
@@ -133,7 +140,7 @@ class RoundPreview(QLabel):
             y = (self._size_px - scaled.height()) // 2
             painter.drawPixmap(x, y, scaled)
         else:
-            painter.setPen(QColor("#8b8e98"))
+            painter.setPen(QColor(COLORS["text_dim"]))
             font = QFont()
             font.setPointSize(16)
             painter.setFont(font)
@@ -142,7 +149,7 @@ class RoundPreview(QLabel):
         # Subtle purple rim.
         painter.setClipping(False)
         pen = painter.pen()
-        pen.setColor(QColor("#2a2d39"))
+        pen.setColor(QColor(COLORS["border_strong"]))
         pen.setWidth(2)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -192,12 +199,25 @@ class LcdPage(QWidget):
         self._cpu_vendor: str | None = getattr(_sensors, "cpu_vendor", None)
         self._gpu_vendor: str | None = getattr(_sensors, "gpu_vendor", None)
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(18)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 4, 24, 20)
+        root.setSpacing(12)
 
-        root.addWidget(self._build_left(), stretch=1)
-        root.addWidget(self._build_right())
+        # Both columns share one scroll area so a short or narrow window scrolls
+        # instead of clipping the preview; the action row below stays pinned.
+        body = QWidget()
+        columns = QBoxLayout(QBoxLayout.Direction.LeftToRight, body)
+        self._columns = columns
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(14)
+        columns.addWidget(self._build_left(), stretch=1)
+        columns.addWidget(self._build_right())
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(body)
+        root.addWidget(scroll, stretch=1)
+        root.addLayout(self._build_actions())
 
         # Preview refresh timer: only renders sensor mode while the page shows.
         self._timer = QTimer(self)
@@ -211,25 +231,50 @@ class LcdPage(QWidget):
 
         self._load_config(self._lcd_cfg)
 
+    def resizeEvent(self, event) -> None:  # noqa: D102, N802 - Qt override
+        super().resizeEvent(event)
+        # Side by side needs room for the settings cards plus the fixed-width
+        # preview column; below that the preview moves under the settings
+        # rather than being pushed off the right edge.
+        stacked = event.size().width() < _STACK_BELOW_PX
+        direction = (
+            QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+        )
+        if self._columns.direction() != direction:
+            self._columns.setDirection(direction)
+
     # ------------------------------------------------------------------ build
     def _build_left(self) -> QWidget:
-        box = QGroupBox("Display mode")
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(12, 14, 12, 12)
-        layout.setSpacing(8)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
 
+        mode_box = QGroupBox("Display mode")
+        mode_grid = QGridLayout(mode_box)
+        mode_grid.setContentsMargins(12, 8, 12, 10)
+        mode_grid.setHorizontalSpacing(8)
+        mode_grid.setVerticalSpacing(8)
         self._mode_group = QButtonGroup(self)
         self._mode_buttons: dict[str, QRadioButton] = {}
-        for value, label in _MODES:
+        for index, (value, label) in enumerate(_MODES):
             rb = QRadioButton(label)
+            rb.setProperty("row", True)
+            rb.setCursor(Qt.CursorShape.PointingHandCursor)
             self._mode_group.addButton(rb)
             self._mode_buttons[value] = rb
-            layout.addWidget(rb)
+            mode_grid.addWidget(rb, index // 2, index % 2)
+        mode_grid.setColumnStretch(0, 1)
+        mode_grid.setColumnStretch(1, 1)
         self._mode_group.buttonToggled.connect(self._on_mode_toggled)
+        layout.addWidget(mode_box)
 
         # --- sensor sub-options ----------------------------------------------
         self._sensor_box = QGroupBox("Sensor screen")
         sform = QFormLayout(self._sensor_box)
+        sform.setContentsMargins(12, 8, 12, 10)
+        sform.setHorizontalSpacing(14)
+        sform.setVerticalSpacing(10)
         self._style_combo = QComboBox()
         self._style_keys: list[str] = []
         for key, label in lcd_render.STYLES.items():
@@ -267,12 +312,12 @@ class LcdPage(QWidget):
         # Liquid-ring colour (tints the rim arc on the ring/all-sensors styles).
         self._ring_color: tuple[int, int, int] = _DEFAULT_RING_COLOR
         self._ring_color_btn = QPushButton()
-        self._ring_color_btn.setFixedSize(48, 24)
+        self._ring_color_btn.setFixedSize(48, 28)
         self._ring_color_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ring_color_btn.setToolTip("Liquid-ring colour (warn/crit still show amber/red)")
+        self._ring_color_btn.setToolTip("Liquid-ring color (warning and critical still show amber and red)")
         self._ring_color_btn.clicked.connect(self._pick_ring_color)
         self._ring_reset_btn = QPushButton("Reset")
-        self._ring_reset_btn.setToolTip("Reset the ring colour to the default purple")
+        self._ring_reset_btn.setToolTip("Reset the ring color to the default purple")
         self._ring_reset_btn.clicked.connect(self._reset_ring_color)
         self._ring_color_row = QWidget()
         self._ring_color_row.setObjectName("ringColorRow")
@@ -291,6 +336,8 @@ class LcdPage(QWidget):
         # --- static / gif sub-options ----------------------------------------
         self._file_box = QGroupBox("Media file")
         fbox = QVBoxLayout(self._file_box)
+        fbox.setContentsMargins(12, 8, 12, 10)
+        fbox.setSpacing(8)
         pick_row = QHBoxLayout()
         self._pick_button = QPushButton("Choose file…")
         self._pick_button.clicked.connect(self._pick_file)
@@ -313,8 +360,58 @@ class LcdPage(QWidget):
 
         layout.addStretch(1)
 
+        return content
+
+    def _build_actions(self) -> QHBoxLayout:
+        apply_row = QHBoxLayout()
+        self._clear_media_button = QPushButton("Clear stored media")
+        self._clear_media_button.setToolTip(
+            "Erase images/GIFs stored in the cooler's onboard memory.\n"
+            "The cooler replays the last uploaded media on its own during\n"
+            "boot (before OpenKraken starts); clearing restores the firmware\n"
+            "default boot screen. Your configured mode is re-applied after."
+        )
+        self._clear_media_button.clicked.connect(self._clear_stored_media)
+        apply_row.addWidget(self._clear_media_button)
+        apply_row.addStretch(1)
+        self._apply_button = QPushButton("Apply")
+        self._apply_button.setProperty("primary", True)
+        self._apply_button.clicked.connect(self._apply)
+        apply_row.addWidget(self._apply_button)
+        return apply_row
+
+    def _build_right(self) -> QWidget:
+        wrap = QWidget()
+        column = QVBoxLayout(wrap)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(12)
+        card = QFrame()
+        card.setProperty("card", True)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 14, 18, 16)
+        layout.setSpacing(14)
+        title = QLabel("Preview")
+        title.setProperty("cardTitle", True)
+        layout.addWidget(title)
+        self._preview = RoundPreview(_PREVIEW_PX)
+        layout.addWidget(self._preview, alignment=Qt.AlignmentFlag.AlignCenter)
+        caption = QLabel("640×640 · GIF ≤ 24 MB")
+        caption.setProperty("hint", True)
+        caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(caption)
+        column.addWidget(card)
+        column.addWidget(self._build_screen_box())
+        column.addStretch(1)
+        return wrap
+
+    def _build_screen_box(self) -> QWidget:
         # --- brightness + orientation ----------------------------------------
-        common = QFormLayout()
+        screen_box = QGroupBox("Screen")
+        self._screen_box = screen_box
+        common = QFormLayout(screen_box)
+        common.setContentsMargins(12, 8, 12, 10)
+        common.setHorizontalSpacing(14)
+        common.setVerticalSpacing(10)
         bright_row = QHBoxLayout()
         self._bright_slider = QSlider(Qt.Orientation.Horizontal)
         self._bright_slider.setRange(0, 100)
@@ -331,45 +428,7 @@ class LcdPage(QWidget):
         for deg in _ORIENTATIONS:
             self._orient_combo.addItem(f"{deg}°")
         common.addRow("Orientation", self._orient_combo)
-        layout.addLayout(common)
-
-        # --- apply + spec caption --------------------------------------------
-        apply_row = QHBoxLayout()
-        self._clear_media_button = QPushButton("Clear stored media")
-        self._clear_media_button.setToolTip(
-            "Erase images/GIFs stored in the cooler's onboard memory.\n"
-            "The cooler replays the last uploaded media on its own during\n"
-            "boot (before OpenKraken starts); clearing restores the firmware\n"
-            "default boot screen. Your configured mode is re-applied after."
-        )
-        self._clear_media_button.clicked.connect(self._clear_stored_media)
-        apply_row.addWidget(self._clear_media_button)
-        apply_row.addStretch(1)
-        self._apply_button = QPushButton("Apply")
-        self._apply_button.clicked.connect(self._apply)
-        apply_row.addWidget(self._apply_button)
-        layout.addLayout(apply_row)
-
-        caption = QLabel("640×640 · GIF ≤ 24 MB")
-        caption.setProperty("hint", True)
-        caption.setAlignment(Qt.AlignmentFlag.AlignRight)
-        layout.addWidget(caption)
-
-        return box
-
-    def _build_right(self) -> QWidget:
-        wrap = QWidget()
-        layout = QVBoxLayout(wrap)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title = QLabel("Preview")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setProperty("hint", True)
-        layout.addWidget(title)
-        self._preview = RoundPreview(_PREVIEW_PX)
-        layout.addWidget(self._preview, alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addStretch(1)
-        return wrap
+        return screen_box
 
     # ------------------------------------------------------------------ config
     def _load_config(self, cfg: LcdConfig) -> None:
@@ -432,7 +491,7 @@ class LcdPage(QWidget):
         self._path_label.setText(path or "(none)")
 
     #: Sensor styles that draw the liquid ring (so the ring-colour row applies).
-    _RING_STYLES = ("liquid_ring", "triple")
+    _RING_STYLES = ("liquid_ring", "triple", "bars")
 
     def _sync_ring_color_visibility(self) -> None:
         """Show the ring-colour row only for styles that draw a ring."""
@@ -448,12 +507,13 @@ class LcdPage(QWidget):
     def _update_ring_color_swatch(self) -> None:
         r, g, b = self._ring_color
         self._ring_color_btn.setStyleSheet(
-            f"background-color: rgb({r},{g},{b}); border: 1px solid #2a2d39; border-radius: 6px;"
+            f"background-color: rgb({r},{g},{b}); border: 1px solid {COLORS['border_strong']};"
+            " border-radius: 7px; padding: 0px; min-height: 26px;"
         )
 
     def _pick_ring_color(self) -> None:
         r, g, b = self._ring_color
-        chosen = QColorDialog.getColor(QColor(r, g, b), self, "Liquid-ring colour")
+        chosen = QColorDialog.getColor(QColor(r, g, b), self, "Liquid-ring color")
         if chosen.isValid():
             self._ring_color = (chosen.red(), chosen.green(), chosen.blue())
             self._update_ring_color_swatch()

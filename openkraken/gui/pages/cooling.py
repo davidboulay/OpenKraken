@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFormLayout,
     QGroupBox,
@@ -34,14 +33,13 @@ from PyQt6.QtWidgets import (
 )
 
 from openkraken.backend import curves
-from openkraken.config import ChannelConfig
+from openkraken.config import AppConfig, ChannelConfig
 from openkraken.gui.widgets.curve_editor import CurveEditor
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from openkraken.backend.device import DeviceStatus
     from openkraken.backend.engine import ControlEngine
     from openkraken.backend.sensors import SystemSnapshot
-    from openkraken.config import AppConfig
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -90,8 +88,8 @@ class ChannelPanel(QGroupBox):
         self._on_apply = on_apply
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 14, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(12, 8, 12, 10)
+        layout.setSpacing(12)
 
         # --- profile + source selectors --------------------------------------
         form = QFormLayout()
@@ -107,7 +105,6 @@ class ChannelPanel(QGroupBox):
         self.source_combo = QComboBox()
         for _value, label in _SOURCES:
             self.source_combo.addItem(label)
-        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
         form.addRow("Curve input", self.source_combo)
         layout.addLayout(form)
 
@@ -147,11 +144,16 @@ class ChannelPanel(QGroupBox):
 
         # --- apply controls ---------------------------------------------------
         controls = QHBoxLayout()
-        self.auto_apply = QCheckBox("Auto-apply on change")
-        self.auto_apply.setChecked(False)
-        controls.addWidget(self.auto_apply)
+        self.reset_button = QPushButton("Reset to default")
+        self.reset_button.setToolTip(
+            f"Put the {title.lower()} back on the Balanced profile with liquid "
+            "temperature as the curve input, and apply it."
+        )
+        self.reset_button.clicked.connect(self._reset_to_default)
+        controls.addWidget(self.reset_button)
         controls.addStretch(1)
         self.apply_button = QPushButton("Apply")
+        self.apply_button.setProperty("primary", True)
         self.apply_button.clicked.connect(self._apply)
         controls.addWidget(self.apply_button)
         layout.addLayout(controls)
@@ -216,12 +218,6 @@ class ChannelPanel(QGroupBox):
             finally:
                 self.editor.blockSignals(blocked)
         self._sync_mode_widgets()
-        if self.auto_apply.isChecked():
-            self._apply()
-
-    def _on_source_changed(self, _index: int) -> None:
-        if self.auto_apply.isChecked():
-            self._apply()
 
     def _on_curve_changed(self, _points: list) -> None:
         # A manual edit means the curve no longer matches any preset: flip to
@@ -233,8 +229,6 @@ class ChannelPanel(QGroupBox):
             finally:
                 self.profile_combo.blockSignals(blocked)
             self._sync_mode_widgets()
-        if self.auto_apply.isChecked():
-            self._apply()
 
     # ------------------------------------------------------------------ apply
     def build_config(self) -> ChannelConfig:
@@ -259,6 +253,12 @@ class ChannelPanel(QGroupBox):
         except Exception:  # pragma: no cover - defensive against stub editors
             _LOGGER.debug("set_live_marker failed", exc_info=True)
 
+    def _reset_to_default(self) -> None:
+        """Load the shipped defaults for this channel and apply them."""
+        defaults = AppConfig()
+        self.load_config(defaults.pump if self.channel == "pump" else defaults.fan)
+        self._apply()
+
     def _apply(self) -> None:
         cfg = self.build_config()
         self._cfg = cfg
@@ -279,7 +279,7 @@ class CoolingPage(QWidget):
         self._config = config
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
+        root.setContentsMargins(24, 4, 24, 20)
         root.setSpacing(12)
 
         panels = QHBoxLayout()

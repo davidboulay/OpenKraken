@@ -1,7 +1,8 @@
 """Application-wide theming for OpenKraken.
 
-Provides the colour palette, a comprehensive dark QSS stylesheet, per-metric
-graph colours, and QPainter-drawn application / tray icons.
+Provides the color palette, the dark QSS stylesheet, the small images that
+stylesheet needs (check marks, chevrons, switches), per-metric graph colors,
+and QPainter-drawn navigation / application / tray icons.
 
 Nothing in this module touches hardware; it only deals with presentation.
 """
@@ -9,8 +10,12 @@ Nothing in this module touches hardware; it only deals with presentation.
 from __future__ import annotations
 
 import logging
+import math
+import os
+import tempfile
+from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -32,27 +37,39 @@ _LOGGER = logging.getLogger(__name__)
 # Palette                                                                      #
 # --------------------------------------------------------------------------- #
 
-#: The single source of truth for colours used across the whole GUI.
+#: The single source of truth for colors used across the whole GUI.
+#:
+#: Surfaces step up in lightness with elevation: ``bg`` (window) < ``sidebar``
+#: < ``panel`` (cards) < ``panel2`` (inputs, buttons) < ``panel3`` (hover).
 COLORS: dict[str, str] = {
-    "bg": "#0d0e12",
-    "panel": "#16181f",
-    "panel2": "#1d2029",
-    "border": "#2a2d39",
-    "text": "#ecedf1",
-    "text_dim": "#8b8e98",
+    "bg": "#0b0c10",
+    "sidebar": "#0f1016",
+    "panel": "#14161d",
+    "panel2": "#1c1f29",
+    "panel3": "#252936",
+    "border": "#232733",
+    "border_strong": "#353a4a",
+    "text": "#eceef3",
+    "text_dim": "#9a9fad",
+    "text_faint": "#676c7b",
     "accent": "#7c3aed",
-    "accent_hover": "#8f55f0",
+    "accent_hover": "#8b5cf6",
+    "accent_text": "#b9a2ff",
+    "accent_soft": "#221a3d",
     "ok": "#34d399",
     "warn": "#fbbf24",
     "crit": "#ef4444",
     "cpu": "#38bdf8",
     "gpu": "#34d399",
-    "liquid": "#7c3aed",
+    "liquid": "#8b5cf6",
     "pump": "#f472b6",
     "fan": "#fbbf24",
 }
 
-#: Mapping of dashboard metric names to palette keys for graph series colours.
+#: Corner radius of cards, shared by the QSS and the custom-painted widgets.
+CARD_RADIUS = 12
+
+#: Mapping of dashboard metric names to palette keys for graph series colors.
 _METRIC_COLOR_KEYS: dict[str, str] = {
     "liquid_temp": "liquid",
     "cpu_temp": "cpu",
@@ -69,12 +86,137 @@ _METRIC_COLOR_KEYS: dict[str, str] = {
 def series_color(metric: str) -> QColor:
     """Return the canonical :class:`QColor` for a dashboard *metric* name.
 
-    Unknown metrics fall back to the accent colour so callers never receive an
-    invalid colour.
+    Unknown metrics fall back to the accent color so callers never receive an
+    invalid color.
     """
 
     key = _METRIC_COLOR_KEYS.get(metric, "accent")
     return QColor(COLORS[key])
+
+
+def ui_font(pixel_size: int, *, bold: bool = False) -> QFont:
+    """The application font at ``pixel_size``, for custom-painted widgets."""
+
+    font = QFont(QApplication.font())
+    font.setPixelSize(pixel_size)
+    font.setBold(bold)
+    return font
+
+
+# --------------------------------------------------------------------------- #
+# Stylesheet images                                                            #
+# --------------------------------------------------------------------------- #
+#
+# QSS can only draw boxes, so the check mark, the radio dot, the chevrons and
+# the switch are small PNGs painted here and referenced by ``image: url(...)``.
+# Each is written at 1x and 2x ("name@2x.png"), which Qt picks up on its own on
+# high-density screens.
+
+
+def _asset_dir() -> Path:
+    """Directory the stylesheet images are written to (created on demand)."""
+
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    path = Path(base) / "openkraken" / "theme"
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".write-test"
+        probe.touch()
+        probe.unlink()
+        return path
+    except OSError:
+        return Path(tempfile.mkdtemp(prefix="openkraken-theme-"))
+
+
+def _stroke(painter: QPainter, color: str, width: float) -> None:
+    pen = QPen(QColor(color))
+    pen.setWidthF(width)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+
+def _draw_check(p: QPainter, w: float, h: float) -> None:
+    _stroke(p, "#ffffff", 2.0)
+    path = QPainterPath(QPointF(w * 0.25, h * 0.53))
+    path.lineTo(w * 0.43, h * 0.70)
+    path.lineTo(w * 0.76, h * 0.33)
+    p.drawPath(path)
+
+
+def _draw_radio_dot(p: QPainter, w: float, h: float) -> None:
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#ffffff"))
+    r = w * 0.20
+    p.drawEllipse(QPointF(w / 2, h / 2), r, r)
+
+
+def _chevron(direction: str, color: str):
+    def draw(p: QPainter, w: float, h: float) -> None:
+        _stroke(p, color, 1.6)
+        if direction == "down":
+            pts = [(0.22, 0.38), (0.5, 0.66), (0.78, 0.38)]
+        else:
+            pts = [(0.22, 0.62), (0.5, 0.34), (0.78, 0.62)]
+        path = QPainterPath(QPointF(w * pts[0][0], h * pts[0][1]))
+        for x, y in pts[1:]:
+            path.lineTo(w * x, h * y)
+        p.drawPath(path)
+
+    return draw
+
+
+def _switch(on: bool, enabled: bool = True):
+    def draw(p: QPainter, w: float, h: float) -> None:
+        p.setPen(Qt.PenStyle.NoPen)
+        track = COLORS["accent"] if on else COLORS["border_strong"]
+        knob = "#ffffff" if on else COLORS["text_dim"]
+        if not enabled:
+            track, knob = COLORS["panel3"], COLORS["text_faint"]
+        p.setBrush(QColor(track))
+        p.drawRoundedRect(QRectF(0, 0, w, h), h / 2, h / 2)
+        p.setBrush(QColor(knob))
+        r = h / 2 - 3
+        cx = w - h / 2 if on else h / 2
+        p.drawEllipse(QPointF(cx, h / 2), r, r)
+
+    return draw
+
+
+#: name -> (logical width, logical height, painter callback).
+_ASSETS = {
+    "check": (18, 18, _draw_check),
+    "radio": (18, 18, _draw_radio_dot),
+    "chevron-down": (12, 12, _chevron("down", COLORS["text_dim"])),
+    "chevron-up": (12, 12, _chevron("up", COLORS["text_dim"])),
+    "chevron-down-dim": (12, 12, _chevron("down", COLORS["text_faint"])),
+    "switch-on": (36, 20, _switch(True)),
+    "switch-off": (36, 20, _switch(False)),
+    "switch-on-disabled": (36, 20, _switch(True, enabled=False)),
+    "switch-off-disabled": (36, 20, _switch(False, enabled=False)),
+}
+
+
+def _write_assets() -> dict[str, str]:
+    """Paint every stylesheet image and return ``name -> url(...)`` paths."""
+
+    directory = _asset_dir()
+    urls: dict[str, str] = {}
+    for name, (w, h, draw) in _ASSETS.items():
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            pixmap = QPixmap(w * scale, h * scale)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.scale(scale, scale)
+            draw(painter, float(w), float(h))
+            painter.end()
+            target = directory / f"{name}{suffix}.png"
+            if not pixmap.save(str(target), "PNG"):
+                _LOGGER.warning("could not write theme image %s", target)
+        urls[name] = (directory / f"{name}.png").as_posix()
+    return urls
 
 
 # --------------------------------------------------------------------------- #
@@ -82,27 +224,150 @@ def series_color(metric: str) -> QColor:
 # --------------------------------------------------------------------------- #
 
 
-def _build_qss() -> str:
-    """Build the application QSS string from :data:`COLORS`."""
+def _build_qss(img: dict[str, str]) -> str:
+    """Build the application QSS string from :data:`COLORS` and the images."""
 
     c = COLORS
     return f"""
     QWidget {{
-        background-color: {c['bg']};
         color: {c['text']};
-        font-family: "Inter", "Segoe UI", "DejaVu Sans", sans-serif;
+        font-family: "Inter", "Cantarell", "Noto Sans", "Segoe UI", "DejaVu Sans", sans-serif;
         font-size: 13px;
     }}
 
     QMainWindow, QDialog {{
         background-color: {c['bg']};
     }}
+    QMenu {{
+        background-color: {c['panel2']};
+        border: 1px solid {c['border_strong']};
+        border-radius: 8px;
+        padding: 5px;
+    }}
+    QMenu::item {{
+        padding: 6px 22px 6px 12px;
+        border-radius: 5px;
+    }}
+    QMenu::item:selected {{
+        background-color: {c['accent']};
+        color: #ffffff;
+    }}
+    QMenu::item:disabled {{
+        color: {c['text_faint']};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background: {c['border_strong']};
+        margin: 5px 6px;
+    }}
 
-    /* ---- Panels / frames -------------------------------------------- */
-    QFrame#Panel, QWidget#Panel {{
+    /* ---- Sidebar ----------------------------------------------------- */
+    QFrame#sidebar {{
+        background-color: {c['sidebar']};
+        border: none;
+        border-right: 1px solid {c['border']};
+    }}
+    QLabel#appTitle {{
+        font-size: 16px;
+        font-weight: 700;
+    }}
+    QLabel#navSection {{
+        color: {c['text_faint']};
+        font-size: 11px;
+        font-weight: 600;
+        padding-left: 12px;
+    }}
+    QPushButton[sidebar="true"] {{
+        background-color: transparent;
+        border: none;
+        border-radius: 8px;
+        padding: 0px 12px;
+        min-height: 38px;
+        max-height: 38px;
+        text-align: left;
+        font-size: 13px;
+        font-weight: 600;
+        color: {c['text_dim']};
+    }}
+    QPushButton[sidebar="true"]:hover {{
+        background-color: {c['panel2']};
+        border: none;
+        color: {c['text']};
+    }}
+    QPushButton[sidebar="true"]:checked {{
+        background-color: {c['accent_soft']};
+        border: none;
+        color: {c['text']};
+    }}
+    QFrame#connCard {{
         background-color: {c['panel']};
         border: 1px solid {c['border']};
         border-radius: 10px;
+    }}
+    QLabel#connDot {{
+        color: {c['crit']};
+        font-size: 11px;
+    }}
+    QLabel#connDot[connected="true"] {{
+        color: {c['ok']};
+    }}
+    QLabel#connState {{
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QLabel#connModel {{
+        color: {c['text_dim']};
+        font-size: 11px;
+    }}
+
+    /* ---- Page header ------------------------------------------------- */
+    QLabel#pageTitle {{
+        font-size: 21px;
+        font-weight: 700;
+    }}
+    QLabel#pageSubtitle {{
+        color: {c['text_dim']};
+        font-size: 13px;
+    }}
+
+    /* ---- Cards ------------------------------------------------------- */
+    QFrame#Panel, QWidget#Panel, QFrame[card="true"] {{
+        background-color: {c['panel']};
+        border: 1px solid {c['border']};
+        border-radius: {CARD_RADIUS}px;
+    }}
+    QGroupBox {{
+        background-color: {c['panel']};
+        border: 1px solid {c['border']};
+        border-radius: {CARD_RADIUS}px;
+        margin-top: 0px;
+        padding: 40px 6px 6px 6px;
+        font-size: 14px;
+        font-weight: 600;
+    }}
+    QGroupBox::title {{
+        subcontrol-origin: border;
+        subcontrol-position: top left;
+        left: 18px;
+        top: 15px;
+        padding: 0px;
+        background-color: transparent;
+        color: {c['text']};
+    }}
+    QLabel[cardTitle="true"] {{
+        font-size: 14px;
+        font-weight: 600;
+    }}
+    QLabel[fieldLabel="true"] {{
+        color: {c['text_dim']};
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QFrame[divider="true"] {{
+        background-color: {c['border']};
+        border: none;
+        max-height: 1px;
+        min-height: 1px;
     }}
 
     QScrollArea {{
@@ -114,126 +379,140 @@ def _build_qss() -> str:
     }}
 
     QScrollBar:vertical {{
-        background: {c['panel']};
+        background: transparent;
         width: 10px;
         margin: 0px;
-        border-radius: 5px;
     }}
     QScrollBar::handle:vertical {{
-        background: {c['border']};
+        background: {c['border_strong']};
         min-height: 28px;
-        border-radius: 5px;
+        border-radius: 4px;
+        margin: 0px 2px;
     }}
     QScrollBar::handle:vertical:hover {{
-        background: {c['accent']};
+        background: {c['text_faint']};
     }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
         height: 0px;
     }}
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+        background: transparent;
+    }}
     QScrollBar:horizontal {{
-        background: {c['panel']};
+        background: transparent;
         height: 10px;
         margin: 0px;
-        border-radius: 5px;
     }}
     QScrollBar::handle:horizontal {{
-        background: {c['border']};
+        background: {c['border_strong']};
         min-width: 28px;
-        border-radius: 5px;
+        border-radius: 4px;
+        margin: 2px 0px;
     }}
     QScrollBar::handle:horizontal:hover {{
-        background: {c['accent']};
+        background: {c['text_faint']};
     }}
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
         width: 0px;
     }}
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+        background: transparent;
+    }}
 
-    /* ---- Buttons ---------------------------------------------------- */
+    /* ---- Buttons ----------------------------------------------------- */
     QPushButton {{
         background-color: {c['panel2']};
         color: {c['text']};
-        border: 1px solid {c['border']};
+        border: 1px solid {c['border_strong']};
         border-radius: 8px;
-        padding: 7px 14px;
+        padding: 7px 16px;
+        min-height: 18px;
+        font-size: 13px;
         font-weight: 600;
     }}
     QPushButton:hover {{
-        background-color: {c['accent_hover']};
-        border-color: {c['accent_hover']};
-        color: #ffffff;
+        background-color: {c['panel3']};
+        border-color: {c['text_faint']};
     }}
     QPushButton:pressed {{
-        background-color: {c['accent']};
-        border-color: {c['accent']};
+        background-color: {c['panel']};
     }}
     QPushButton:checked {{
-        background-color: {c['accent']};
+        background-color: {c['accent_soft']};
         border-color: {c['accent']};
-        color: #ffffff;
     }}
     QPushButton:disabled {{
         background-color: {c['panel']};
-        color: {c['text_dim']};
+        color: {c['text_faint']};
         border-color: {c['border']};
     }}
-
-    /* ---- Sidebar navigation buttons --------------------------------- */
-    QPushButton[sidebar="true"] {{
-        background-color: transparent;
-        border: none;
-        border-left: 3px solid transparent;
-        border-radius: 0px;
-        padding: 0px 18px;
-        min-height: 44px;
-        max-height: 44px;
-        text-align: left;
-        font-size: 14px;
-        font-weight: 600;
-        color: {c['text_dim']};
+    QPushButton:focus {{
+        border-color: {c['accent_hover']};
     }}
-    QPushButton[sidebar="true"]:hover {{
-        background-color: {c['panel']};
-        color: {c['text']};
+    QPushButton[primary="true"] {{
+        background-color: {c['accent']};
+        border-color: {c['accent']};
+        color: #ffffff;
+        padding: 7px 22px;
     }}
-    QPushButton[sidebar="true"]:checked {{
+    QPushButton[primary="true"]:hover {{
+        background-color: {c['accent_hover']};
+        border-color: {c['accent_hover']};
+    }}
+    QPushButton[primary="true"]:pressed {{
+        background-color: #6d2fd6;
+        border-color: #6d2fd6;
+    }}
+    QPushButton[primary="true"]:disabled {{
         background-color: {c['panel2']};
-        border-left: 3px solid {c['accent']};
-        color: {c['text']};
+        border-color: {c['border']};
+        color: {c['text_faint']};
+    }}
+    QPushButton[mini="true"] {{
+        padding: 0px;
+        min-height: 26px;
+        border-radius: 7px;
+        font-size: 16px;
     }}
 
-    /* ---- ComboBox --------------------------------------------------- */
+    /* ---- ComboBox ---------------------------------------------------- */
     QComboBox {{
         background-color: {c['panel2']};
         color: {c['text']};
-        border: 1px solid {c['border']};
+        border: 1px solid {c['border_strong']};
         border-radius: 8px;
         padding: 6px 12px;
-        min-height: 18px;
+        min-height: 20px;
     }}
     QComboBox:hover {{
-        border-color: {c['accent']};
+        border-color: {c['text_faint']};
+    }}
+    QComboBox:focus, QComboBox:on {{
+        border-color: {c['accent_hover']};
     }}
     QComboBox:disabled {{
-        color: {c['text_dim']};
+        color: {c['text_faint']};
         background-color: {c['panel']};
+        border-color: {c['border']};
     }}
     QComboBox::drop-down {{
+        subcontrol-origin: padding;
+        subcontrol-position: center right;
         border: none;
-        width: 22px;
+        width: 30px;
     }}
     QComboBox::down-arrow {{
-        image: none;
-        width: 0px;
-        height: 0px;
-        border-left: 5px solid transparent;
-        border-right: 5px solid transparent;
-        border-top: 6px solid {c['text_dim']};
-        margin-right: 8px;
+        image: url("{img['chevron-down']}");
+        width: 12px;
+        height: 12px;
+    }}
+    QComboBox::down-arrow:disabled {{
+        image: url("{img['chevron-down-dim']}");
     }}
     QComboBox QAbstractItemView {{
         background-color: {c['panel2']};
         color: {c['text']};
-        border: 1px solid {c['border']};
+        border: 1px solid {c['border_strong']};
         border-radius: 8px;
         selection-background-color: {c['accent']};
         selection-color: #ffffff;
@@ -241,63 +520,70 @@ def _build_qss() -> str:
         padding: 4px;
     }}
 
-    /* ---- Sliders ---------------------------------------------------- */
+    /* ---- Sliders ----------------------------------------------------- */
+    QSlider {{
+        background: transparent;
+        min-height: 22px;
+    }}
     QSlider::groove:horizontal {{
-        height: 6px;
-        background: {c['panel2']};
-        border-radius: 3px;
+        height: 4px;
+        background: {c['panel3']};
+        border-radius: 2px;
     }}
     QSlider::sub-page:horizontal {{
         background: {c['accent']};
-        border-radius: 3px;
+        border-radius: 2px;
     }}
     QSlider::handle:horizontal {{
-        background: {c['text']};
+        background: #ffffff;
         width: 16px;
         height: 16px;
         margin: -6px 0;
         border-radius: 8px;
-        border: 2px solid {c['accent']};
+        border: none;
     }}
     QSlider::handle:horizontal:hover {{
-        background: {c['accent_hover']};
+        background: {c['accent_text']};
+    }}
+    QSlider::sub-page:horizontal:disabled {{
+        background: {c['border_strong']};
+    }}
+    QSlider::handle:horizontal:disabled {{
+        background: {c['text_faint']};
     }}
     QSlider::groove:vertical {{
-        width: 6px;
-        background: {c['panel2']};
-        border-radius: 3px;
+        width: 4px;
+        background: {c['panel3']};
+        border-radius: 2px;
     }}
     QSlider::add-page:vertical {{
         background: {c['accent']};
-        border-radius: 3px;
+        border-radius: 2px;
     }}
     QSlider::handle:vertical {{
-        background: {c['text']};
+        background: #ffffff;
         width: 16px;
         height: 16px;
         margin: 0 -6px;
         border-radius: 8px;
-        border: 2px solid {c['accent']};
+        border: none;
     }}
 
-    /* ---- Tabs ------------------------------------------------------- */
+    /* ---- Tabs -------------------------------------------------------- */
     QTabWidget::pane {{
         border: 1px solid {c['border']};
         border-radius: 8px;
         top: -1px;
     }}
     QTabBar::tab {{
-        background: {c['panel']};
+        background: transparent;
         color: {c['text_dim']};
-        border: 1px solid {c['border']};
-        border-bottom: none;
-        border-top-left-radius: 8px;
-        border-top-right-radius: 8px;
+        border: none;
+        border-bottom: 2px solid transparent;
         padding: 8px 16px;
         margin-right: 2px;
     }}
     QTabBar::tab:selected {{
-        background: {c['panel2']};
         color: {c['text']};
         border-bottom: 2px solid {c['accent']};
     }}
@@ -305,161 +591,173 @@ def _build_qss() -> str:
         color: {c['text']};
     }}
 
-    /* ---- Group boxes ------------------------------------------------ */
-    QGroupBox {{
-        background-color: {c['panel']};
-        border: 1px solid {c['border']};
-        border-radius: 10px;
-        margin-top: 20px;
-        padding: 18px 14px 14px 14px;
-        font-weight: 600;
-    }}
-    QGroupBox::title {{
-        subcontrol-origin: margin;
-        subcontrol-position: top left;
-        left: 12px;
-        top: 0px;
-        padding: 1px 8px;
-        background-color: {c['bg']};
-        color: {c['text_dim']};
-    }}
-
-    /* ---- Line / spin inputs ----------------------------------------- */
+    /* ---- Line / spin inputs ------------------------------------------ */
     QLineEdit, QSpinBox, QDoubleSpinBox {{
         background-color: {c['panel2']};
         color: {c['text']};
-        border: 1px solid {c['border']};
+        border: 1px solid {c['border_strong']};
         border-radius: 8px;
-        padding: 4px 10px;
-        min-height: 24px;
+        padding: 5px 10px;
+        min-height: 22px;
         selection-background-color: {c['accent']};
         selection-color: #ffffff;
     }}
     /* Leave room on the right for the stepper buttons so the value never sits
        under them. */
     QSpinBox, QDoubleSpinBox {{
-        padding-right: 22px;
+        padding-right: 24px;
+    }}
+    QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover {{
+        border-color: {c['text_faint']};
     }}
     QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-        border-color: {c['accent']};
+        border-color: {c['accent_hover']};
     }}
     QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
-        color: {c['text_dim']};
+        color: {c['text_faint']};
         background-color: {c['panel']};
+        border-color: {c['border']};
     }}
-    /* Steppers pinned to the top-right / bottom-right corners, full field height. */
     QSpinBox::up-button, QDoubleSpinBox::up-button {{
         subcontrol-origin: border;
         subcontrol-position: top right;
-        width: 18px;
-        margin: 1px 1px 0 0;
-        border-left: 1px solid {c['border']};
-        border-top-right-radius: 7px;
-        background-color: {c['panel']};
+        width: 22px;
+        margin: 2px 2px 0 0;
+        border: none;
+        border-top-right-radius: 6px;
+        background-color: transparent;
     }}
     QSpinBox::down-button, QDoubleSpinBox::down-button {{
         subcontrol-origin: border;
         subcontrol-position: bottom right;
-        width: 18px;
-        margin: 0 1px 1px 0;
-        border-left: 1px solid {c['border']};
-        border-bottom-right-radius: 7px;
-        background-color: {c['panel']};
+        width: 22px;
+        margin: 0 2px 2px 0;
+        border: none;
+        border-bottom-right-radius: 6px;
+        background-color: transparent;
     }}
     QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
     QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
-        background-color: {c['panel2']};
+        background-color: {c['panel3']};
     }}
     QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-        image: none;
-        width: 0px; height: 0px;
-        border-left: 4px solid transparent;
-        border-right: 4px solid transparent;
-        border-bottom: 5px solid {c['text_dim']};
+        image: url("{img['chevron-up']}");
+        width: 10px;
+        height: 10px;
     }}
     QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-        image: none;
-        width: 0px; height: 0px;
-        border-left: 4px solid transparent;
-        border-right: 4px solid transparent;
-        border-top: 5px solid {c['text_dim']};
+        image: url("{img['chevron-down']}");
+        width: 10px;
+        height: 10px;
     }}
 
-    /* ---- Check / radio ---------------------------------------------- */
+    /* ---- Check / radio / switch -------------------------------------- */
     QCheckBox, QRadioButton {{
-        spacing: 8px;
+        spacing: 10px;
         color: {c['text']};
         background: transparent;
+        min-height: 22px;
+    }}
+    QCheckBox:disabled, QRadioButton:disabled {{
+        color: {c['text_faint']};
     }}
     QCheckBox::indicator, QRadioButton::indicator {{
         width: 16px;
         height: 16px;
-        border: 1px solid {c['border']};
+        border: 1px solid {c['border_strong']};
         background: {c['panel2']};
     }}
     QCheckBox::indicator {{
-        border-radius: 4px;
+        border-radius: 5px;
     }}
     QRadioButton::indicator {{
-        border-radius: 8px;
+        border-radius: 9px;
     }}
     QCheckBox::indicator:hover, QRadioButton::indicator:hover {{
+        border-color: {c['accent_hover']};
+    }}
+    QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
+        background: {c['accent']};
         border-color: {c['accent']};
     }}
     QCheckBox::indicator:checked {{
-        background: {c['accent']};
-        border-color: {c['accent']};
+        image: url("{img['check']}");
     }}
     QRadioButton::indicator:checked {{
-        background: {c['accent']};
-        border: 4px solid {c['panel2']};
+        image: url("{img['radio']}");
     }}
-
-    /* ---- Tooltip ---------------------------------------------------- */
-    QToolTip {{
-        background-color: {c['panel2']};
-        color: {c['text']};
-        border: 1px solid {c['accent']};
-        border-radius: 6px;
-        padding: 4px 8px;
+    QCheckBox::indicator:checked:disabled, QRadioButton::indicator:checked:disabled {{
+        background: {c['border_strong']};
+        border-color: {c['border_strong']};
     }}
-
-    /* ---- Sidebar branding + connection pill -------------------------- */
-    QLabel#appTitle {{
-        font-size: 17px;
-        font-weight: 800;
-        letter-spacing: 0.5px;
+    QCheckBox[switch="true"]::indicator {{
+        width: 36px;
+        height: 20px;
+        border: none;
+        border-radius: 0px;
+        background: transparent;
+        image: url("{img['switch-off']}");
     }}
-    QLabel#connPill {{
+    QCheckBox[switch="true"]::indicator:checked {{
+        background: transparent;
+        image: url("{img['switch-on']}");
+    }}
+    QCheckBox[switch="true"]::indicator:disabled {{
+        image: url("{img['switch-off-disabled']}");
+    }}
+    QCheckBox[switch="true"]::indicator:checked:disabled {{
+        background: transparent;
+        image: url("{img['switch-on-disabled']}");
+    }}
+    /* A radio button drawn as a full-width selectable row. */
+    QRadioButton[row="true"] {{
         background-color: {c['panel2']};
         border: 1px solid {c['border']};
-        border-radius: 10px;
-        padding: 6px 10px;
-        font-size: 11px;
-        color: {c['crit']};
+        border-radius: 8px;
+        padding: 8px 12px;
     }}
-    QLabel#connPill[connected="true"] {{
-        color: {c['ok']};
-        border-color: rgba(52, 211, 153, 0.35);
+    QRadioButton[row="true"]:hover {{
+        border-color: {c['border_strong']};
+        background-color: {c['panel3']};
+    }}
+    QRadioButton[row="true"]:checked {{
+        background-color: {c['accent_soft']};
+        border-color: {c['accent']};
     }}
 
-    /* ---- Status bar ------------------------------------------------- */
+    /* ---- Tooltip ----------------------------------------------------- */
+    QToolTip {{
+        background-color: {c['panel3']};
+        color: {c['text']};
+        border: 1px solid {c['border_strong']};
+        border-radius: 6px;
+        padding: 5px 8px;
+    }}
+
+    /* ---- Status bar -------------------------------------------------- */
     QStatusBar {{
-        background-color: {c['panel']};
+        background-color: {c['sidebar']};
         color: {c['text_dim']};
         border-top: 1px solid {c['border']};
+        font-size: 12px;
     }}
     QStatusBar::item {{
         border: none;
     }}
+    QStatusBar QLabel {{
+        background: transparent;
+        color: {c['text_dim']};
+        font-size: 12px;
+    }}
 
-    /* ---- Labels ----------------------------------------------------- */
+    /* ---- Labels ------------------------------------------------------ */
     QLabel {{
         background: transparent;
         color: {c['text']};
     }}
-    QLabel[dim="true"] {{
+    QLabel[dim="true"], QLabel[hint="true"] {{
         color: {c['text_dim']};
+        font-size: 12px;
     }}
     """
 
@@ -489,7 +787,7 @@ def apply_theme(app: QApplication) -> None:
     palette.setColor(QPalette.ColorRole.BrightText, QColor("#ffffff"))
     palette.setColor(QPalette.ColorRole.Highlight, accent)
     palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-    palette.setColor(QPalette.ColorRole.Link, accent)
+    palette.setColor(QPalette.ColorRole.Link, QColor(COLORS["accent_text"]))
     palette.setColor(QPalette.ColorRole.PlaceholderText, text_dim)
 
     disabled = QPalette.ColorGroup.Disabled
@@ -498,8 +796,89 @@ def apply_theme(app: QApplication) -> None:
     palette.setColor(disabled, QPalette.ColorRole.ButtonText, text_dim)
 
     app.setPalette(palette)
-    app.setStyleSheet(_build_qss())
+    app.setStyleSheet(_build_qss(_write_assets()))
     _LOGGER.debug("Theme applied (Fusion + dark palette + QSS)")
+
+
+# --------------------------------------------------------------------------- #
+# Navigation icons                                                             #
+# --------------------------------------------------------------------------- #
+
+
+def _nav_dashboard(p: QPainter) -> None:
+    p.drawArc(QRectF(3, 4, 14, 14), 210 * 16, -240 * 16)
+    p.drawLine(QPointF(10, 11), QPointF(13.2, 7.4))
+
+
+def _nav_cooling(p: QPainter) -> None:
+    for i in range(3):
+        angle = math.radians(60 * i)
+        dx, dy = 7.2 * math.cos(angle), 7.2 * math.sin(angle)
+        p.drawLine(QPointF(10 - dx, 10 - dy), QPointF(10 + dx, 10 + dy))
+    for i in range(6):
+        angle = math.radians(60 * i)
+        tip = QPointF(10 + 7.2 * math.cos(angle), 10 + 7.2 * math.sin(angle))
+        for side in (-1, 1):
+            a = angle + math.pi + side * math.radians(35)
+            p.drawLine(tip, QPointF(tip.x() + 2.4 * math.cos(a), tip.y() + 2.4 * math.sin(a)))
+
+
+def _nav_lighting(p: QPainter) -> None:
+    p.drawEllipse(QPointF(10, 10), 3.2, 3.2)
+    for i in range(8):
+        angle = math.radians(45 * i)
+        cos, sin = math.cos(angle), math.sin(angle)
+        p.drawLine(QPointF(10 + 5.6 * cos, 10 + 5.6 * sin), QPointF(10 + 7.6 * cos, 10 + 7.6 * sin))
+
+
+def _nav_lcd(p: QPainter) -> None:
+    p.drawEllipse(QPointF(10, 10), 7.2, 7.2)
+    p.drawArc(QRectF(6, 6, 8, 8), 200 * 16, -220 * 16)
+
+
+def _nav_settings(p: QPainter) -> None:
+    for y, knob in ((5.5, 12.5), (10.0, 7.0), (14.5, 13.5)):
+        p.drawLine(QPointF(3, y), QPointF(knob - 2.2, y))
+        p.drawLine(QPointF(knob + 2.2, y), QPointF(17, y))
+        p.drawEllipse(QPointF(knob, y), 1.9, 1.9)
+
+
+_NAV_PAINTERS = {
+    "dashboard": _nav_dashboard,
+    "cooling": _nav_cooling,
+    "lighting": _nav_lighting,
+    "lcd": _nav_lcd,
+    "settings": _nav_settings,
+}
+
+#: Logical size of a navigation icon.
+NAV_ICON_SIZE = QSize(20, 20)
+
+
+def make_nav_icon(name: str) -> QIcon:
+    """Line icon for a sidebar entry: dim when idle, accent when selected."""
+
+    draw = _NAV_PAINTERS.get(name)
+    icon = QIcon()
+    if draw is None:
+        return icon
+    for state, color in (
+        (QIcon.State.Off, COLORS["text_dim"]),
+        (QIcon.State.On, COLORS["accent_text"]),
+    ):
+        scale = 3
+        pixmap = QPixmap(NAV_ICON_SIZE * scale)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.scale(scale, scale)
+        _stroke(painter, color, 1.5)
+        draw(painter)
+        painter.end()
+        pixmap.setDevicePixelRatio(scale)
+        for mode in (QIcon.Mode.Normal, QIcon.Mode.Active, QIcon.Mode.Selected):
+            icon.addPixmap(pixmap, mode, state)
+    return icon
 
 
 # --------------------------------------------------------------------------- #

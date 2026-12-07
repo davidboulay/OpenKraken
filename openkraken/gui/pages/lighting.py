@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QFrame,
+    QScrollArea,
     QGraphicsOpacityEffect,
     QGroupBox,
     QHBoxLayout,
@@ -85,9 +86,8 @@ _SWATCH_PX = 28
 _MAX_SWATCH_BUTTONS = 8  # ceiling across all modes (cycle: max 8)
 
 _CAPTION = (
-    "Protocol reverse-engineered by the community (liquidctl PR #882 / OpenRGB). "
-    "Effects are streamed from this app at ~1 frame/s (device limit) and stop "
-    "when the app closes; colours reset on AC power-cycle."
+    "Effects are streamed from this app at about 1 frame per second (a device "
+    "limit) and stop when the app closes. Colors reset when the PC loses power."
 )
 
 
@@ -220,16 +220,16 @@ class SwatchButton(QPushButton):
 
     def _refresh_style(self) -> None:
         r, g, b = self._color
-        # Inline stylesheet keeps the swatch face exactly the chosen colour while
-        # still picking up an accent border on hover, matching the app's buttons.
+        # Inline stylesheet keeps the swatch face exactly the chosen color while
+        # still picking up an accent border on hover.
         self.setStyleSheet(
             "QPushButton {"
             f"background-color: rgb({r},{g},{b});"
-            f"border: 1px solid {COLORS['border']};"
-            "border-radius: 6px;"
+            f"border: 1px solid {COLORS['border_strong']};"
+            f"border-radius: 7px; padding: 0px; min-height: {_SWATCH_PX - 2}px;"
             "}"
             "QPushButton:hover {"
-            f"border: 2px solid {COLORS['accent']};"
+            f"border: 2px solid {COLORS['accent_text']};"
             "}"
         )
 
@@ -260,7 +260,7 @@ class ChannelPanel(QGroupBox):
         ] or [(124, 58, 237)]
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 14, 12, 12)
+        layout.setContentsMargins(12, 8, 12, 10)
         layout.setSpacing(10)
 
         form = QFormLayout()
@@ -275,8 +275,7 @@ class ChannelPanel(QGroupBox):
         layout.addLayout(form)
 
         # --- colour swatches --------------------------------------------------
-        self._colors_label = QLabel("Colours")
-        self._colors_label.setProperty("hint", True)
+        self._colors_label = QLabel("Colors")
         layout.addWidget(self._colors_label)
 
         swatch_row = QHBoxLayout()
@@ -287,9 +286,9 @@ class ChannelPanel(QGroupBox):
         self._swatch_layout.setSpacing(6)
         swatch_row.addWidget(self._swatch_container)
 
-        self._remove_button = _make_step_button("−", "Remove last colour")
+        self._remove_button = _make_step_button("−", "Remove last color")
         self._remove_button.clicked.connect(self._remove_color)
-        self._add_button = _make_step_button("+", "Add a colour")
+        self._add_button = _make_step_button("+", "Add a color")
         self._add_button.clicked.connect(self._add_color)
         swatch_row.addWidget(self._remove_button)
         swatch_row.addWidget(self._add_button)
@@ -410,7 +409,7 @@ class ChannelPanel(QGroupBox):
             return
         r, g, b = self._colors[index]
         chosen = QColorDialog.getColor(
-            QColor(r, g, b), self, "Choose colour"
+            QColor(r, g, b), self, "Choose color"
         )
         if not chosen.isValid():
             return
@@ -488,12 +487,14 @@ class LightingPage(QWidget):
         self._dim_effects: dict[QWidget, QGraphicsOpacityEffect] = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
+        root.setContentsMargins(24, 4, 24, 20)
         root.setSpacing(12)
 
-        # --- top toggles ------------------------------------------------------
+        # --- master switch ----------------------------------------------------
         top = QHBoxLayout()
+        top.setContentsMargins(4, 0, 0, 0)
         self._enable_check = QCheckBox("Control LEDs")
+        self._enable_check.setProperty("switch", True)
         self._enable_check.toggled.connect(self._on_enable_toggled)
         top.addWidget(self._enable_check)
         top.addStretch(1)
@@ -506,7 +507,10 @@ class LightingPage(QWidget):
         body = QHBoxLayout()
         body.setSpacing(14)
 
-        panels = QVBoxLayout()
+        # The panels scroll on a short window instead of being squashed.
+        panels_host = QWidget()
+        panels = QVBoxLayout(panels_host)
+        panels.setContentsMargins(0, 0, 0, 0)
         panels.setSpacing(12)
         self._ring_panel = ChannelPanel(
             "ring", "Ring", self._lighting_cfg.ring, self._on_panel_changed
@@ -517,56 +521,60 @@ class LightingPage(QWidget):
         # Sync sits directly above the Fans panel it overrides: when checked,
         # the ring config drives both channels and the fans panel dims.
         self._sync_check = QCheckBox("Sync ring && fans")
+        self._sync_check.setProperty("switch", True)
         self._sync_check.setToolTip(
             "Drive the fan LEDs with the Ring settings. The Fans panel below "
             "is ignored while this is on."
         )
         self._sync_check.toggled.connect(self._on_sync_toggled)
+        sync_row = QHBoxLayout()
+        sync_row.setContentsMargins(4, 0, 0, 0)
+        sync_row.addWidget(self._sync_check)
+        sync_row.addStretch(1)
         panels.addWidget(self._ring_panel)
-        panels.addSpacing(2)
-        panels.addWidget(self._sync_check)
+        panels.addLayout(sync_row)
         panels.addWidget(self._fans_panel)
         panels.addStretch(1)
-        body.addLayout(panels, stretch=1)
+        panels_scroll = QScrollArea()
+        panels_scroll.setWidgetResizable(True)
+        panels_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        panels_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panels_scroll.setWidget(panels_host)
+        body.addWidget(panels_scroll, stretch=1)
 
-        # Preview column.
-        preview_col = QWidget()
+        # Preview card.
+        preview_col = QFrame()
+        preview_col.setProperty("card", True)
+        preview_col.setFixedWidth(_PREVIEW_PX + 48)
         self._preview_col = preview_col
         preview_layout = QVBoxLayout(preview_col)
-        preview_layout.setContentsMargins(0, 0, 0, 0)
-        preview_layout.setSpacing(8)
-        preview_layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        preview_layout.setContentsMargins(18, 14, 18, 18)
+        preview_layout.setSpacing(14)
         ptitle = QLabel("Ring preview")
         self._preview_title = ptitle
-        ptitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ptitle.setProperty("hint", True)
+        ptitle.setProperty("cardTitle", True)
         preview_layout.addWidget(ptitle)
         self._preview = RingPreview(_PREVIEW_PX)
         preview_layout.addWidget(
             self._preview, alignment=Qt.AlignmentFlag.AlignHCenter
         )
+        caption = QLabel(_CAPTION)
+        caption.setWordWrap(True)
+        caption.setProperty("hint", True)
+        preview_layout.addWidget(caption)
         preview_layout.addStretch(1)
         body.addWidget(preview_col)
 
         root.addLayout(body, stretch=1)
 
-        # --- apply + caption --------------------------------------------------
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"color: {COLORS['border']};")
-        root.addWidget(sep)
-
+        # --- apply ------------------------------------------------------------
         apply_row = QHBoxLayout()
         apply_row.addStretch(1)
         self._apply_button = QPushButton("Apply")
+        self._apply_button.setProperty("primary", True)
         self._apply_button.clicked.connect(self._apply)
         apply_row.addWidget(self._apply_button)
         root.addLayout(apply_row)
-
-        caption = QLabel(_CAPTION)
-        caption.setWordWrap(True)
-        caption.setProperty("hint", True)
-        root.addWidget(caption)
 
         # --- preview timer ----------------------------------------------------
         self._timer = QTimer(self)
@@ -804,27 +812,7 @@ def _make_step_button(glyph: str, tooltip: str) -> QPushButton:
     btn.setFixedSize(QSize(_SWATCH_PX, _SWATCH_PX))
     btn.setToolTip(tooltip)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    # Override the global QPushButton padding (7px 14px) so the glyph centres in
-    # the small square instead of being clipped.
-    btn.setStyleSheet(
-        "QPushButton {"
-        f"background-color: {COLORS['panel2']};"
-        f"border: 1px solid {COLORS['border']};"
-        "border-radius: 6px;"
-        "padding: 0px;"
-        "font-size: 18px;"
-        "font-weight: 700;"
-        "}"
-        "QPushButton:hover {"
-        f"background-color: {COLORS['accent_hover']};"
-        f"border-color: {COLORS['accent_hover']};"
-        "color: #ffffff;"
-        "}"
-        "QPushButton:disabled {"
-        f"background-color: {COLORS['panel']};"
-        f"color: {COLORS['text_dim']};"
-        "}"
-    )
+    btn.setProperty("mini", True)
     return btn
 
 

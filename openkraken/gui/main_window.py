@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QSize, Qt, QTimer
 
 try:  # QtDBus is Linux-only but always present in the PyQt6 builds we target.
     from PyQt6.QtDBus import QDBusConnection, QDBusServiceWatcher
@@ -63,13 +63,19 @@ _LOGGER = logging.getLogger(__name__)
 _APPLIED_MSG_MS = 5_000
 _ERROR_MSG_MS = 8_000
 
-_SIDEBAR_WIDTH = 200
+_SIDEBAR_WIDTH = 216
 # A floor, not a design width. Qt raises it to whatever the pages actually
-# need, which is currently the LCD page's fixed 320 px preview (~882 px), and a
+# need, which is currently the LCD page's fixed-width preview column, and a
 # tiling compositor ignores size hints entirely — so this only has to be small
 # enough not to fight either. It used to be 920, which was wider than a tile on
 # a split workspace and made the Dashboard overflow rather than re-flow.
 _MIN_SIZE = (640, 560)
+
+# Size the window opens at. Without one Qt opens at the smallest size the pages
+# report, which leaves no slack: the Dashboard's five gauges only just fit and
+# wrap as soon as anything grows. This is roughly 3:2 and shows every page
+# without scrolling. A tiling compositor still picks its own size.
+_DEFAULT_SIZE = (1120, 760)
 
 # Navigation entries: (label, page attribute name).
 _NAV_ITEMS = (
@@ -79,6 +85,15 @@ _NAV_ITEMS = (
     ("LCD", "_lcd"),
     ("Settings", "_settings"),
 )
+
+# Page header text, by navigation label: the line under the page title.
+_PAGE_SUBTITLES = {
+    "Dashboard": "Live temperatures and speeds",
+    "Cooling": "Pump and fan speed curves",
+    "Lighting": "Pump ring and fan LEDs",
+    "LCD": "What the cooler's screen shows",
+    "Settings": "Application, device and updates",
+}
 
 # Quick-apply profiles exposed in the tray menu (applied to BOTH channels).
 _TRAY_PROFILES = ("silent", "balanced", "performance")
@@ -115,6 +130,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("OpenKraken")
         self.setWindowIcon(theme.make_app_icon())
         self.setMinimumSize(*_MIN_SIZE)
+        self.resize(*_DEFAULT_SIZE)
 
         self._build_ui()
         self._build_tray()
@@ -151,25 +167,28 @@ class MainWindow(QMainWindow):
         sidebar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(12, 18, 12, 14)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 20, 12, 14)
+        layout.setSpacing(4)
 
         # --- Title block: app logo + wordmark ---------------------------------
-        # Wordmark only -- the droplet already shows in the window titlebar /
-        # taskbar (setWindowIcon), so a second one here just duplicated it.
         title_row = QHBoxLayout()
-        title_row.setSpacing(8)
+        title_row.setContentsMargins(10, 0, 0, 0)
+        title_row.setSpacing(9)
+        logo = QLabel(sidebar)
+        logo.setPixmap(theme.make_app_icon().pixmap(QSize(24, 24)))
+        logo.setFixedSize(QSize(24, 24))
+        title_row.addWidget(logo)
         wordmark = QLabel(sidebar)
         wordmark.setObjectName("appTitle")
         wordmark.setTextFormat(Qt.TextFormat.RichText)
         wordmark.setText(
             f'<span style="color:{theme.COLORS["text"]};">Open</span>'
-            f'<span style="color:{theme.COLORS["accent"]};">Kraken</span>'
+            f'<span style="color:{theme.COLORS["accent_text"]};">Kraken</span>'
         )
         title_row.addWidget(wordmark)
         title_row.addStretch(1)
         layout.addLayout(title_row)
-        layout.addSpacing(18)
+        layout.addSpacing(22)
 
         # --- Navigation buttons ---------------------------------------------
         self._nav_group = QButtonGroup(sidebar)
@@ -180,6 +199,8 @@ class MainWindow(QMainWindow):
             button = QPushButton(label, sidebar)
             button.setCheckable(True)
             button.setProperty("sidebar", True)
+            button.setIcon(theme.make_nav_icon(label.lower()))
+            button.setIconSize(theme.NAV_ICON_SIZE)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _checked, i=index: self._show_page(i))
             self._nav_group.addButton(button, index)
@@ -188,20 +209,52 @@ class MainWindow(QMainWindow):
 
         layout.addStretch(1)
 
-        # --- Connection pill -------------------------------------------------
-        self._conn_pill = QLabel("●  Disconnected", sidebar)
-        self._conn_pill.setObjectName("connPill")
-        self._conn_pill.setProperty("connected", False)
-        self._conn_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # --- Connection card --------------------------------------------------
+        card = QFrame(sidebar)
+        card.setObjectName("connCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setSpacing(2)
+        state_row = QHBoxLayout()
+        state_row.setSpacing(7)
+        self._conn_dot = QLabel("●", card)
+        self._conn_dot.setObjectName("connDot")
+        self._conn_dot.setProperty("connected", False)
+        state_row.addWidget(self._conn_dot)
+        self._conn_state = QLabel("Disconnected", card)
+        self._conn_state.setObjectName("connState")
+        state_row.addWidget(self._conn_state)
+        state_row.addStretch(1)
+        card_layout.addLayout(state_row)
         # Long model names ("NZXT Kraken 2024 Elite RGB") wrap to a second
         # line instead of being elided — the user must see the full name.
-        self._conn_pill.setWordWrap(True)
-        layout.addWidget(self._conn_pill)
+        self._conn_model = QLabel("No cooler found", card)
+        self._conn_model.setObjectName("connModel")
+        self._conn_model.setWordWrap(True)
+        card_layout.addWidget(self._conn_model)
+        layout.addWidget(card)
 
         return sidebar
 
     def _build_stack(self) -> QWidget:
-        self._stack = QStackedWidget(self)
+        # Page header (title + one-line description) above the page stack.
+        container = QWidget(self)
+        column = QVBoxLayout(container)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        header = QVBoxLayout()
+        header.setContentsMargins(24, 20, 24, 12)
+        header.setSpacing(2)
+        self._page_title = QLabel(container)
+        self._page_title.setObjectName("pageTitle")
+        header.addWidget(self._page_title)
+        self._page_subtitle = QLabel(container)
+        self._page_subtitle.setObjectName("pageSubtitle")
+        header.addWidget(self._page_subtitle)
+        column.addLayout(header)
+
+        self._stack = QStackedWidget(container)
+        column.addWidget(self._stack, 1)
 
         self._dashboard = DashboardPage(self._engine, self._config)
         self._cooling = CoolingPage(self._engine, self._config)
@@ -212,7 +265,13 @@ class MainWindow(QMainWindow):
         for _label, attr in _NAV_ITEMS:
             self._stack.addWidget(getattr(self, attr))
 
-        return self._stack
+        self._update_page_header(0)
+        return container
+
+    def _update_page_header(self, index: int) -> None:
+        label = _NAV_ITEMS[index][0] if 0 <= index < len(_NAV_ITEMS) else ""
+        self._page_title.setText(label)
+        self._page_subtitle.setText(_PAGE_SUBTITLES.get(label, ""))
 
     #: D-Bus name of the StatusNotifierItem watcher provided by the panel.
     _SNI_SERVICE = "org.kde.StatusNotifierWatcher"
@@ -379,6 +438,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------- navigation ---
     def _show_page(self, index: int) -> None:
         self._stack.setCurrentIndex(index)
+        self._update_page_header(index)
 
     # ---------------------------------------------------- engine signals ---
     def _on_sample(self, status: object, _snap: object) -> None:
@@ -405,19 +465,16 @@ class MainWindow(QMainWindow):
 
     def _on_connection_changed(self, connected: bool, description: str) -> None:
         if connected:
-            label = description or "Kraken Elite"
-            # Word wrap (set on the pill) shows the full model name across
-            # lines; the tooltip is a belt-and-braces copy.
-            self._conn_pill.setText(f"●  {label}")
-            self._conn_pill.setToolTip(label)
+            self._conn_state.setText("Connected")
+            self._conn_model.setText(description or "NZXT Kraken")
         else:
-            self._conn_pill.setText("●  Disconnected")
-            self._conn_pill.setToolTip("")
+            self._conn_state.setText("Disconnected")
+            self._conn_model.setText("No cooler found")
 
-        self._conn_pill.setProperty("connected", connected)
+        self._conn_dot.setProperty("connected", connected)
         # Re-polish so the [connected] QSS selector updates.
-        self._conn_pill.style().unpolish(self._conn_pill)
-        self._conn_pill.style().polish(self._conn_pill)
+        self._conn_dot.style().unpolish(self._conn_dot)
+        self._conn_dot.style().polish(self._conn_dot)
 
     def _on_applied(self, what: str, detail: str) -> None:
         message = f"Applied {what}: {detail}" if detail else f"Applied {what}"
