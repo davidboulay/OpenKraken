@@ -69,22 +69,31 @@ packaging/dist/openkraken_<version>_amd64.deb
 | Path                                               | Contents                                  |
 | -------------------------------------------------- | ----------------------------------------- |
 | `/usr/lib/openkraken/openkraken/`                  | The Python package, copied from source.   |
-| `/usr/lib/openkraken/vendor/`                      | `liquidctl >= 1.15` + its dependencies.   |
+| `/usr/lib/openkraken/vendor/`                      | `liquidctl >= 1.15` only (pure Python).   |
 | `/usr/bin/openkraken`                              | Launcher (adds both dirs to `sys.path`).  |
 | `/usr/share/applications/openkraken.desktop`       | Application-menu entry.                   |
 | `/usr/share/icons/hicolor/scalable/apps/openkraken.svg` | App icon.                            |
 | `/usr/lib/udev/rules.d/70-openkraken.rules`        | Non-root NZXT device access.              |
 | `/usr/share/doc/openkraken/`                       | `README.md`, `PROTOCOL.md`, `copyright`.  |
 
-**PyQt6 and Pillow are not bundled** — they come from the distribution via the
-package `Depends:` (`python3-pyqt6`, `python3-pil`). Only **liquidctl** is
-vendored, because Debian/Ubuntu stable releases often ship a version too old to
-know the Kraken 2024 Elite RGB (`1e71:3012`).
+**Only liquidctl itself is vendored** (`pip install --no-deps`), because
+Debian/Ubuntu stable releases often ship a version too old to know the Kraken
+2024 Elite RGB (`1e71:3012`). Everything else — PyQt6, and all of liquidctl's
+dependencies — comes from the distribution via the package `Depends:`.
+
+That matters for the compiled ones (Pillow, hidapi, smbus): a wheel is built
+for one Python version, and `vendor/` sits ahead of the system's
+`dist-packages`, so vendoring them broke the package on any other Python
+(issue #15: CI's cp312 Pillow on Ubuntu 26.04's Python 3.14 failed with
+`cannot import name '_imaging' from 'PIL'`). `build-deb.sh` now refuses to
+build if any `.so` ends up in `vendor/`.
 
 The package declares:
 
 ```
-Depends: python3 (>= 3.10), python3-pyqt6, python3-pil, fonts-dejavu-core
+Depends: python3 (>= 3.10), python3-pyqt6, python3-pil, python3-usb,
+         python3-hid, python3-smbus, python3-crcmod, python3-docopt,
+         python3-colorlog, fonts-dejavu-core
 ```
 
 `fonts-dejavu-core` is there for the same reason the Arch package depends on
@@ -110,7 +119,7 @@ sudo apt install ./packaging/dist/openkraken_<version>_amd64.deb
 ```
 
 Using `apt install ./file.deb` (rather than `dpkg -i`) pulls in the
-`python3-pyqt6` / `python3-pil` dependencies automatically. On a plain `dpkg -i`
+`python3-*` dependencies automatically. On a plain `dpkg -i`
 you may need `sudo apt-get -f install` afterwards to satisfy them.
 
 After install, launch **OpenKraken** from the application menu, or run
@@ -175,8 +184,9 @@ candidate chain in `openkraken/backend/lcd_render.py`.
 
 Two deliberate choices worth knowing:
 
-- **`arch=('any')`, not `x86_64`.** The `.deb` is `amd64` only because it
-  vendors binary wheels (hidapi, Pillow). This package vendors nothing.
+- **`arch=('any')`, not `x86_64`.** This package vendors nothing. (The `.deb`
+  is still labelled `amd64` for historical reasons, but since issue #15 it
+  vendors only pure-Python liquidctl too.)
 - **Code goes to `/usr/lib/openkraken`, not versioned `site-packages`.** That
   path does not move when Arch bumps Python 3.x, so a locally built package
   keeps working across interpreter updates instead of breaking until you

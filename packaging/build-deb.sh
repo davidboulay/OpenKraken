@@ -4,16 +4,20 @@
 #
 # Layout produced inside the package:
 #   /usr/lib/openkraken/openkraken/        the Python package, copied from source
-#   /usr/lib/openkraken/vendor/            liquidctl>=1.15 + deps (pip --target)
+#   /usr/lib/openkraken/vendor/            liquidctl>=1.15 only (pip --target --no-deps)
 #   /usr/bin/openkraken                    launcher (adds both dirs to sys.path)
 #   /usr/share/applications/openkraken.desktop
 #   /usr/share/icons/hicolor/scalable/apps/openkraken.svg
 #   /usr/lib/udev/rules.d/70-openkraken.rules
 #   /usr/share/doc/openkraken/{README.md,PROTOCOL.md,copyright}
 #
-# PyQt6 and Pillow are NOT vendored: they come from the distribution
-# (Depends: python3-pyqt6, python3-pil). Only liquidctl (which a Debian/Ubuntu
-# stable release may lack at >=1.15 with Kraken 2024 support) is bundled.
+# Only liquidctl itself (which a Debian/Ubuntu stable release may lack at
+# >=1.15 with Kraken 2024 support) is bundled, and it is pure Python. Every
+# dependency comes from the distribution (see DEPENDS below) -- above all the
+# compiled ones (Pillow, hidapi, smbus): a wheel built for the CI's Python
+# cannot load on another Python version (issue #15: cp312 Pillow on Ubuntu
+# 26.04's Python 3.14), and vendor/ sits ahead of the system's dist-packages.
+# The build refuses to ship any compiled file in vendor/.
 #
 set -euo pipefail
 
@@ -24,6 +28,9 @@ PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." >/dev/null 2>&1 && pwd)"
 PKG_NAME="openkraken"
 ARCH="amd64"
 LIQUIDCTL_SPEC="liquidctl>=1.15"
+# liquidctl's runtime deps, as distribution packages (all in Debian bookworm+
+# and Ubuntu 24.04+): pyusb, hidapi, smbus, crcmod, docopt, colorlog, pillow.
+DEPENDS="python3 (>= 3.10), python3-pyqt6, python3-pil, python3-usb, python3-hid, python3-smbus, python3-crcmod, python3-docopt, python3-colorlog, fonts-dejavu-core"
 
 DIST_DIR="$SCRIPT_DIR/dist"
 BUILD_ROOT="$SCRIPT_DIR/build"
@@ -115,22 +122,34 @@ find "$PKGROOT/usr/lib/openkraken/openkraken" -type d -name '__pycache__' -prune
 find "$PKGROOT/usr/lib/openkraken/openkraken" -type f -name '*.py[co]' -delete
 info "copied $(find "$PKGROOT/usr/lib/openkraken/openkraken" -name '*.py' | wc -l) python files"
 
-# --- vendor liquidctl + deps (network pip) ----------------------------------
-step "Vendoring $LIQUIDCTL_SPEC and its dependencies (pip --target)"
+# --- vendor liquidctl only (network pip) -----------------------------------
+step "Vendoring $LIQUIDCTL_SPEC (pip --target --no-deps)"
 VENDOR_DIR="$PKGROOT/usr/lib/openkraken/vendor"
 mkdir -p "$VENDOR_DIR"
-# --no-compile keeps the tree free of .pyc; we never vendor PyQt6/Pillow (system).
-python3 -m pip install \
-    --target "$VENDOR_DIR" \
-    --no-compile \
-    --upgrade \
-    "$LIQUIDCTL_SPEC"
-# Probe the vendored version BEFORE the cache sweep. Use -B / DONTWRITEBYTECODE
-# so this import never re-creates the __pycache__ dirs we are about to delete.
+# --no-compile keeps the tree free of .pyc; --no-deps keeps every dependency
+# (compiled or not) out: they all come from the distribution (DEPENDS).
+# Distros without a system pip (Arch/CachyOS) can build with uv instead.
+if python3 -m pip --version >/dev/null 2>&1; then
+    python3 -m pip install --target "$VENDOR_DIR" --no-compile --no-deps \
+        --upgrade "$LIQUIDCTL_SPEC"
+elif command -v uv >/dev/null 2>&1; then
+    uv pip install --python python3 --target "$VENDOR_DIR" --no-compile \
+        --no-deps "$LIQUIDCTL_SPEC"
+else
+    die "need pip (python3 -m pip) or uv to vendor liquidctl"
+fi
+rm -f "$VENDOR_DIR/.lock"   # uv leaves its install lock behind
+# Guard: anything compiled here is tied to the build machine's Python and
+# would shadow the distribution's working copy on every other Python.
+COMPILED="$(find "$VENDOR_DIR" -type f \( -name '*.so' -o -name '*.so.*' \) -print)"
+[[ -z "$COMPILED" ]] || die "compiled files in vendor/ (Python-version specific):
+$COMPILED"
+# Read the vendored version from its dist-info metadata: importing liquidctl
+# here would need its dependencies, which are deliberately not vendored.
 VENDORED_LIQUIDCTL_VER="$(
-    PYTHONPATH="$VENDOR_DIR" PYTHONDONTWRITEBYTECODE=1 python3 -B -c \
-        'import liquidctl; print(getattr(liquidctl, "__version__", "unknown"))' 2>/dev/null \
-        || echo unknown
+    python3 -c 'import importlib.metadata as m, sys
+print(next(m.distributions(name="liquidctl", path=[sys.argv[1]])).version)' \
+        "$VENDOR_DIR" 2>/dev/null || echo unknown
 )"
 info "vendored liquidctl version: $VENDORED_LIQUIDCTL_VER"
 # Tidy: strip byte-compiled caches so the tree is lean and reproducible.
@@ -144,8 +163,8 @@ cat >"$PKGROOT/usr/bin/openkraken" <<'PY'
 """OpenKraken launcher (Debian package).
 
 Puts the packaged code and the vendored third-party deps (liquidctl) on
-sys.path, then hands off to openkraken.app:main. PyQt6 and Pillow come from the
-distribution's system site-packages (Depends: python3-pyqt6, python3-pil).
+sys.path, then hands off to openkraken.app:main. Everything else (PyQt6,
+Pillow, hidapi, pyusb, ...) comes from the distribution's dist-packages.
 """
 import os
 import sys
@@ -227,9 +246,9 @@ License: MIT
 Files: usr/lib/openkraken/vendor/*
 Copyright: liquidctl contributors
 License: GPL-3.0+
-Comment: Bundled copy of liquidctl (https://github.com/liquidctl/liquidctl)
- and its dependencies, installed unmodified via pip. See each package's own
- *.dist-info/ for the authoritative license of that component.
+Comment: Bundled copy of liquidctl (https://github.com/liquidctl/liquidctl),
+ installed unmodified via pip (its dependencies come from the distribution).
+ See its *.dist-info/ for the authoritative license.
 
 License: MIT
  Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -267,7 +286,7 @@ Version: $VERSION
 Architecture: $ARCH
 Maintainer: OpenKraken contributors <noreply@github.com>
 Installed-Size: $INSTALLED_SIZE_KB
-Depends: python3 (>= 3.10), python3-pyqt6, python3-pil, fonts-dejavu-core
+Depends: $DEPENDS
 Section: utils
 Priority: optional
 Homepage: https://github.com/davidboulay/OpenKraken
@@ -281,7 +300,7 @@ Description: $README_TAGLINE
  .
  A recent build of liquidctl (>= 1.15, with Kraken 2024 support) is bundled,
  so the package works even on distributions whose liquidctl is too old.
- PyQt6 and Pillow are taken from the distribution.
+ Its dependencies, PyQt6 and Pillow are taken from the distribution.
 CONTROL
 
 # --- maintainer scripts -----------------------------------------------------
